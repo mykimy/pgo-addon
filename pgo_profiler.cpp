@@ -197,6 +197,13 @@ static void set_entity_invincible(Entity e, bool toggle) {
     g_nativeCall();
 }
 
+static void set_entity_can_be_damaged(Entity e, bool toggle) {
+    g_nativeInit(0x46f179e0f2f92addull);
+    push_entity(e);
+    push_int(toggle ? 1 : 0);
+    g_nativeCall();
+}
+
 static void place_entity_on_ground(Entity e) {
     g_nativeInit(0x6188d2d66a786ec4ull);
     push_entity(e);
@@ -553,20 +560,29 @@ static std::string make_csv_path(const char* prefix) {
 
 // ── Teleport helper ─────────────────────────────────────────────────────────
 
+static float g_tp_x, g_tp_y, g_tp_z;
+
 static void teleport_land_job(void*) {
     Entity ped = player_ped_id();
     if (ped.a == 0 && ped.b == 0) return;
-    g_scriptWait(3000);
-    place_entity_on_ground(ped);
-    g_scriptWait(500);
+    // re-teleport every 500ms to cancel fall velocity while terrain streams
+    for (int i = 0; i < 6 && !g_stop_req; i++) {
+        Vector3 pos = { g_tp_x, g_tp_y, g_tp_z, 0 };
+        set_entity_coords(ped, pos);
+        place_entity_on_ground(ped);
+        g_scriptWait(500);
+    }
     set_entity_invincible(ped, false);
+    set_entity_can_be_damaged(ped, true);
 }
 
 static void teleport_to(float x, float y, float z) {
     Entity ped = player_ped_id();
     if (ped.a == 0 && ped.b == 0) return;
     set_entity_invincible(ped, true);
-    if (z < 1.0f) z = 100.0f;
+    set_entity_can_be_damaged(ped, false);
+    if (z < 1.0f) z = 30.0f;
+    g_tp_x = x; g_tp_y = y; g_tp_z = z;
     Vector3 pos = { x, y, z, 0 };
     set_entity_coords(ped, pos);
     place_entity_on_ground(ped);
