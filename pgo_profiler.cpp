@@ -482,7 +482,7 @@ static std::string make_csv_path(const char* prefix) {
 static void teleport_to(float x, float y, float z) {
     Entity ped = player_ped_id();
     if (ped.a == 0 && ped.b == 0) return;
-    if (z < 1.0f) z = 5.0f;
+    if (z < 1.0f) z = 10.0f;
     Vector3 pos = { x, y, z, 0 };
     set_entity_coords(ped, pos);
 }
@@ -787,7 +787,7 @@ static void drive_bench_job(void*) {
         set_clock_time(sec.hour, 0, 0);
 
         // teleport to start
-        float sz = (sec.start_z < 1.0f) ? 5.0f : sec.start_z;
+        float sz = (sec.start_z < 1.0f) ? 10.0f : sec.start_z;
         Vector3 start_pos = { sec.start_x, sec.start_y, sz, 0 };
         set_entity_coords(ped, start_pos);
 
@@ -829,7 +829,7 @@ static void drive_bench_job(void*) {
             continue;
         }
 
-        float ez = (sec.end_z < 1.0f) ? 5.0f : sec.end_z;
+        float ez = (sec.end_z < 1.0f) ? 10.0f : sec.end_z;
         Vector3 target = { sec.end_x, sec.end_y, ez, 0 };
         task_vehicle_drive_to_coord(ped, vehicle, sec.end_x, sec.end_y, ez, speed);
 
