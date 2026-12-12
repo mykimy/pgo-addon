@@ -188,6 +188,60 @@ static float distance_3d(Vector3 a, Vector3 b) {
     return sqrtf(dx*dx + dy*dy + dz*dz);
 }
 
+// ── Police & density ──────────────────────────────────────────────────────
+
+static void set_max_wanted_level(int level) {
+    g_nativeInit(0x11dc91e6d75b42d3ull);
+    push_int(level);
+    g_nativeCall();
+}
+
+static void clear_player_wanted_level(Entity ped) {
+    g_nativeInit(0x6d738559b1b46693ull);
+    push_entity(ped);
+    g_nativeCall();
+}
+
+static void set_police_ignore_player(Entity ped, bool toggle) {
+    g_nativeInit(0x3cdc5451252f7504ull);
+    push_entity(ped);
+    push_int(toggle ? 1 : 0);
+    g_nativeCall();
+}
+
+static void set_vehicle_density_this_frame(float mult) {
+    g_nativeInit(0x03d84ecc9f9c8b14ull);
+    push_float(mult);
+    g_nativeCall();
+}
+
+static void set_ped_density_this_frame(float mult) {
+    g_nativeInit(0x20e10293d13add21ull);
+    push_float(mult);
+    g_nativeCall();
+}
+
+static void set_random_vehicle_density_this_frame(float mult) {
+    g_nativeInit(0x6f1e15f3e06e2bbbull);
+    push_float(mult);
+    g_nativeCall();
+}
+
+static void set_parked_vehicle_density_this_frame(float mult) {
+    g_nativeInit(0xc729e2b501205689ull);
+    push_float(mult);
+    g_nativeCall();
+}
+
+static void apply_density_and_police(Entity ped, float density) {
+    clear_player_wanted_level(ped);
+    set_police_ignore_player(ped, true);
+    set_vehicle_density_this_frame(density);
+    set_ped_density_this_frame(density);
+    set_random_vehicle_density_this_frame(density);
+    set_parked_vehicle_density_this_frame(density);
+}
+
 // ── Weather & time ─────────────────────────────────────────────────────────
 
 static const char* WEATHER_PRESETS[] = {
@@ -410,6 +464,7 @@ static int32_t              g_duration  = 60;
 static int32_t              g_settle    = 5;
 static int32_t              g_drive_speed = 80;
 static int32_t              g_arrive_radius = 20;
+static int32_t              g_traffic_density = 100;
 static bool                 g_running   = false;
 static bool                 g_stop_req  = false;
 static bool                 g_vh_ok     = false;
@@ -792,7 +847,13 @@ static void drive_bench_job(void*) {
         return;
     }
 
-    snprintf(msg, sizeof(msg), "Drive bench: %zu sections, tag=%s", total, g_bench_tag);
+    // disable police for the duration of the bench
+    set_max_wanted_level(0);
+    clear_player_wanted_level(ped);
+    set_police_ignore_player(ped, true);
+
+    float density = g_traffic_density / 100.0f;
+    snprintf(msg, sizeof(msg), "Drive bench: %zu sections, tag=%s, traffic=%d%%", total, g_bench_tag, g_traffic_density);
     g_api->notify(g_ctx, msg);
 
     Entity spawned_vehicle = {};
@@ -858,6 +919,7 @@ static void drive_bench_job(void*) {
         int timeout_ms = 300 * 1000;
         int elapsed = 0;
         while (elapsed < timeout_ms && !g_stop_req) {
+            apply_density_and_police(ped, density);
             g_scriptWait(1000);
             elapsed += 1000;
             Vector3 pos = get_entity_coords(ped);
@@ -875,6 +937,10 @@ static void drive_bench_job(void*) {
     }
 
     stop_presentmon();
+
+    // restore police & traffic
+    set_max_wanted_level(5);
+    set_police_ignore_player(ped, false);
 
     // cleanup vehicle only on normal completion (stop mid-drive can crash)
     if (!g_stop_req && (spawned_vehicle.a != 0 || spawned_vehicle.b != 0)) {
@@ -910,6 +976,7 @@ static void on_duration_change(void*, int32_t val)      { g_duration = val; }
 static void on_settle_change(void*, int32_t val)        { g_settle = val; }
 static void on_drive_speed_change(void*, int32_t val)   { g_drive_speed = val; }
 static void on_arrive_radius_change(void*, int32_t val) { g_arrive_radius = val; }
+static void on_traffic_density_change(void*, int32_t val) { g_traffic_density = val; }
 static void on_tag_change(void*, const char* val) {
     strncpy(g_bench_tag, val, sizeof(g_bench_tag) - 1);
     g_bench_tag[sizeof(g_bench_tag) - 1] = '\0';
@@ -1145,6 +1212,11 @@ kerosene_addon_init(const KeroseneApiV1* api) {
                                 "Distance to consider arrived",
                                 20, 5, 50, 5, "%dm", on_arrive_radius_change, nullptr);
     api->item_set_saved(g_ctx, rad, 1);
+
+    KeroItem trf = api->add_int(g_ctx, menu, "Traffic density",
+                                "0% = empty roads, 100% = normal traffic",
+                                100, 0, 100, 10, "%d%%", on_traffic_density_change, nullptr);
+    api->item_set_saved(g_ctx, trf, 1);
 
     // ── Run ──
     api->add_header(g_ctx, menu, "");
