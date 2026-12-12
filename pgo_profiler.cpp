@@ -177,8 +177,8 @@ static void task_vehicle_drive_to_coord(Entity ped, Entity vehicle, float x, flo
     push_float(speed);
     push_int(0);
     push_int(0);
-    push_int(786603);
-    push_float(5.0f);
+    push_int(786468);
+    push_float(10.0f);
     push_float(-1.0f);
     g_nativeCall();
 }
@@ -408,7 +408,7 @@ static const KeroseneApiV1* g_api       = nullptr;
 static void*                g_ctx       = nullptr;
 static int32_t              g_duration  = 60;
 static int32_t              g_settle    = 5;
-static int32_t              g_drive_speed = 150;
+static int32_t              g_drive_speed = 80;
 static int32_t              g_arrive_radius = 20;
 static bool                 g_running   = false;
 static bool                 g_stop_req  = false;
@@ -817,11 +817,14 @@ static void drive_bench_job(void*) {
         }
     }
 
-    // cleanup last vehicle
-    if (spawned_vehicle.a != 0 || spawned_vehicle.b != 0)
-        set_entity_as_no_longer_needed(spawned_vehicle);
-
     stop_presentmon();
+
+    // cleanup vehicle only on normal completion (stop mid-drive can crash)
+    if (!g_stop_req && (spawned_vehicle.a != 0 || spawned_vehicle.b != 0)) {
+        g_scriptWait(500);
+        set_entity_as_no_longer_needed(spawned_vehicle);
+    }
+
     snprintf(msg, sizeof(msg), g_stop_req ? "Drive bench stopped — CSV: %s" : "Drive bench done — CSV: %s", pm_csv.c_str());
     g_api->notify(g_ctx, msg);
     g_running = false;
@@ -1067,7 +1070,7 @@ kerosene_addon_init(const KeroseneApiV1* api) {
     // drive settings
     KeroItem spd = api->add_int(g_ctx, menu, "Drive speed",
                                 "AI driving speed",
-                                150, 20, 300, 10, "%d", on_drive_speed_change, nullptr);
+                                80, 20, 200, 10, "%d", on_drive_speed_change, nullptr);
     api->item_set_saved(g_ctx, spd, 1);
 
     KeroItem rad = api->add_int(g_ctx, menu, "Arrival radius",
