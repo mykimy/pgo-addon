@@ -1,6 +1,7 @@
 // PGO Profiler & Bench — Kerosene addon
-// Two modes: PGO profiling (teleport + wait) and Bench (teleport + frametime measurement).
+// Two modes: PGO profiling (teleport + wait) and Bench (teleport + PresentMon frametime).
 // No ViceHook.lib needed: natives resolved at runtime via GetProcAddress.
+// PresentMon launched as sidecar for accurate present-to-present frametime capture.
 
 #include <windows.h>
 #include <cstdint>
@@ -130,6 +131,60 @@ static BenchStats compute_stats(const char* name, std::vector<double>& frames) {
     return s;
 }
 
+// ── PresentMon sidecar ──────────────────────────────────────────────────────
+
+static HANDLE g_pm_process = nullptr;
+static char   g_pm_exe[512] = {};
+static char   g_pm_csv[512] = {};
+
+static bool find_presentmon() {
+    // prefer DLSS4 variant, then standard 2.x, then 1.x
+    static const char* candidates[] = {
+        "C:\\Program Files (x86)\\RivaTuner Statistics Server\\Plugins\\Client\\PresentMonDataProvider\\PresentMon-2.3.1-x64-DLSS4.exe",
+        "C:\\Program Files (x86)\\RivaTuner Statistics Server\\Plugins\\Client\\PresentMonDataProvider\\PresentMon-2.3.1-x64.exe",
+        "C:\\Program Files (x86)\\RivaTuner Statistics Server\\Plugins\\Client\\PresentMonDataProvider\\PresentMon-1.10.0-x64.exe",
+    };
+    for (auto path : candidates) {
+        if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
+            strncpy(g_pm_exe, path, sizeof(g_pm_exe) - 1);
+            return true;
+        }
+    }
+    g_pm_exe[0] = '\0';
+    return false;
+}
+
+static bool start_presentmon(const char* csv_path) {
+    if (!g_pm_exe[0]) return false;
+
+    strncpy(g_pm_csv, csv_path, sizeof(g_pm_csv) - 1);
+
+    char cmdline[2048];
+    snprintf(cmdline, sizeof(cmdline),
+             "\"%s\" --stop_existing_session --terminate_on_proc_exit "
+             "--process_name vodka.exe --output_file \"%s\"",
+             g_pm_exe, csv_path);
+
+    STARTUPINFOA si = {}; si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {};
+
+    if (!CreateProcessA(nullptr, cmdline, nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+        return false;
+
+    CloseHandle(pi.hThread);
+    g_pm_process = pi.hProcess;
+    return true;
+}
+
+static void stop_presentmon() {
+    if (!g_pm_process) return;
+    TerminateProcess(g_pm_process, 0);
+    WaitForSingleObject(g_pm_process, 3000);
+    CloseHandle(g_pm_process);
+    g_pm_process = nullptr;
+}
+
 // ── Addon state ─────────────────────────────────────────────────────────────
 
 struct Location {
@@ -175,12 +230,12 @@ static void load_locations() {
     fclose(f);
 }
 
-static std::string bench_csv_path() {
+static std::string make_csv_path(const char* prefix) {
     SYSTEMTIME st;
     GetLocalTime(&st);
     char buf[512];
-    snprintf(buf, sizeof(buf), "%sbench_%04d%02d%02d_%02d%02d%02d_%s.csv",
-             g_data_dir, st.wYear, st.wMonth, st.wDay,
+    snprintf(buf, sizeof(buf), "%s%s_%04d%02d%02d_%02d%02d%02d_%s.csv",
+             g_data_dir, prefix, st.wYear, st.wMonth, st.wDay,
              st.wHour, st.wMinute, st.wSecond, g_bench_tag);
     return std::string(buf);
 }
@@ -279,9 +334,19 @@ static void bench_run_job(void*) {
     Entity ped = player_ped_id();
     if (ped.a == 0 && ped.b == 0) { g_api->notify(g_ctx, "No player ped"); g_running = false; return; }
 
-    char msg[256];
+    char msg[512];
     size_t total = g_locations.size();
     std::vector<BenchStats> results;
+
+    // start PresentMon
+    std::string pm_csv = make_csv_path("presentmon");
+    bool pm_ok = start_presentmon(pm_csv.c_str());
+    if (pm_ok) {
+        snprintf(msg, sizeof(msg), "PresentMon started: %s", pm_csv.c_str());
+        g_api->log(g_ctx, KEROSENE_LOG_INFO, msg);
+    } else {
+        g_api->log(g_ctx, KEROSENE_LOG_WARNING, "PresentMon not found — QPC fallback only");
+    }
 
     snprintf(msg, sizeof(msg), "Bench starting: %zu locations, %ds settle, %ds sample, tag=%s",
              total, g_settle, g_duration, g_bench_tag);
@@ -296,25 +361,22 @@ static void bench_run_job(void*) {
         snprintf(msg, sizeof(msg), "[%zu/%zu] %s — settling %ds...", i + 1, total, loc.name, g_settle);
         g_api->notify(g_ctx, msg);
 
-        // settle: let streaming/LOD load
         g_scriptWait(static_cast<DWORD>(g_settle * 1000));
 
-        // sample frametimes
         snprintf(msg, sizeof(msg), "[%zu/%zu] %s — sampling %ds...", i + 1, total, loc.name, g_duration);
         g_api->notify(g_ctx, msg);
 
+        // QPC frametime sampling (supplementary to PresentMon)
         std::vector<double> frames;
-        frames.reserve(g_duration * 60); // rough estimate
+        frames.reserve(g_duration * 60);
 
-        double bench_start = qpc_ms();
-        double deadline = bench_start + g_duration * 1000.0;
-
+        double deadline = qpc_ms() + g_duration * 1000.0;
         double t0 = qpc_ms();
         while (true) {
-            g_scriptWait(0); // yield one frame
+            g_scriptWait(0);
             double t1 = qpc_ms();
             double ft = t1 - t0;
-            if (ft > 0.1 && ft < 500.0) // ignore outliers (pauses, alt-tabs)
+            if (ft > 0.1 && ft < 500.0)
                 frames.push_back(ft);
             t0 = t1;
             if (t1 >= deadline) break;
@@ -323,32 +385,37 @@ static void bench_run_job(void*) {
         BenchStats stats = compute_stats(loc.name, frames);
         results.push_back(stats);
 
-        snprintf(msg, sizeof(msg), "[%zu/%zu] %s: avg=%.1fms p95=%.1fms p99=%.1fms (%zu samples)",
+        snprintf(msg, sizeof(msg), "[%zu/%zu] %s: avg=%.1fms p95=%.1fms p99=%.1fms (%zu frames)",
                  i + 1, total, loc.name, stats.avg_ms, stats.p95_ms, stats.p99_ms, stats.samples);
         g_api->notify(g_ctx, msg);
         g_api->log(g_ctx, KEROSENE_LOG_INFO, msg);
     }
 
-    // overall stats
-    std::vector<double> all_avgs;
-    for (auto& r : results) all_avgs.push_back(r.avg_ms);
-    if (!all_avgs.empty()) {
+    // stop PresentMon
+    stop_presentmon();
+
+    // summary
+    if (!results.empty()) {
         double sum = 0, worst_p99 = 0;
         for (auto& r : results) {
             sum += r.avg_ms;
             if (r.p99_ms > worst_p99) worst_p99 = r.p99_ms;
         }
-        double overall_avg = sum / results.size();
-        snprintf(msg, sizeof(msg), "Bench done: avg=%.1fms worst_p99=%.1fms across %zu spots",
-                 overall_avg, worst_p99, results.size());
+        snprintf(msg, sizeof(msg), "Bench done: avg=%.1fms worst_p99=%.1fms (%zu spots)",
+                 sum / results.size(), worst_p99, results.size());
         g_api->notify(g_ctx, msg);
         g_api->log(g_ctx, KEROSENE_LOG_INFO, msg);
     }
 
-    // write CSV
-    std::string csv = bench_csv_path();
-    write_bench_csv(results, csv.c_str());
-    snprintf(msg, sizeof(msg), "CSV: %s", csv.c_str());
+    // write QPC CSV
+    std::string qpc_csv = make_csv_path("bench_qpc");
+    write_bench_csv(results, qpc_csv.c_str());
+
+    if (pm_ok) {
+        snprintf(msg, sizeof(msg), "PresentMon CSV: %s", pm_csv.c_str());
+        g_api->notify(g_ctx, msg);
+    }
+    snprintf(msg, sizeof(msg), "QPC CSV: %s", qpc_csv.c_str());
     g_api->log(g_ctx, KEROSENE_LOG_INFO, msg);
 
     g_running = false;
@@ -401,6 +468,7 @@ kerosene_addon_init(const KeroseneApiV1* api) {
     g_api   = api;
     g_ctx   = api->context;
     g_vh_ok = resolve_vicehook();
+    find_presentmon();
 
     api->get_data_dir(g_ctx, g_data_dir, sizeof(g_data_dir));
     load_locations();
@@ -451,7 +519,16 @@ kerosene_addon_init(const KeroseneApiV1* api) {
 
     if (!g_vh_ok)
         api->log(g_ctx, KEROSENE_LOG_WARNING, "ViceHook.dll not found");
-    else
+
+    if (g_pm_exe[0]) {
+        char pm_msg[600];
+        snprintf(pm_msg, sizeof(pm_msg), "PresentMon: %s", g_pm_exe);
+        api->log(g_ctx, KEROSENE_LOG_INFO, pm_msg);
+    } else {
+        api->log(g_ctx, KEROSENE_LOG_WARNING, "PresentMon not found — bench will use QPC only");
+    }
+
+    if (g_vh_ok)
         api->log(g_ctx, KEROSENE_LOG_INFO, "PGO Profiler & Bench ready");
 
     return KEROSENE_OK;
@@ -459,6 +536,7 @@ kerosene_addon_init(const KeroseneApiV1* api) {
 
 extern "C" KEROSENE_EXPORT void KEROSENE_CALL
 kerosene_addon_shutdown(void) {
+    stop_presentmon();
     g_running = false;
     g_locations.clear();
 }
