@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 #include <vector>
 #include <string>
 
@@ -83,6 +84,41 @@ static void set_entity_coords(Entity ped, Vector3 pos) {
     push_int(0); push_int(0); push_int(0); push_int(0);
     push_float(0.0f);
     g_nativeCall();
+}
+
+static bool is_ped_in_any_vehicle(Entity ped) {
+    g_nativeInit(0xE2DA35F466854298ull); // IS_PED_IN_ANY_VEHICLE
+    push_entity(ped);
+    push_int(0); push_int(0); push_int(0);
+    uint64_t* r = g_nativeCall();
+    return r && (*r != 0);
+}
+
+static Entity get_vehicle_ped_is_using(Entity ped) {
+    g_nativeInit(0xE5D157829F6B52FE); // GET_VEHICLE_PED_IS_USING
+    push_entity(ped);
+    push_int(0);
+    uint64_t* r = g_nativeCall();
+    Entity e; memcpy(&e, r, 16); return e;
+}
+
+static void task_vehicle_drive_to_coord(Entity ped, Entity vehicle, float x, float y, float z, float speed) {
+    g_nativeInit(0x9A6288581D5D55D0ull); // TASK_VEHICLE_DRIVE_TO_COORD
+    push_entity(ped);
+    push_entity(vehicle);
+    push_float(x); push_float(y); push_float(z);
+    push_float(speed);
+    push_int(0);        // p6
+    push_int(0);        // vehicleModel
+    push_int(786603);   // drivingMode: normal driving
+    push_float(10.0f);  // stopRange
+    push_float(-1.0f);  // straightLineDistance (-1 = use roads)
+    g_nativeCall();
+}
+
+static float distance_3d(Vector3 a, Vector3 b) {
+    float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
+    return sqrtf(dx*dx + dy*dy + dz*dz);
 }
 
 // ── PresentMon sidecar ──────────────────────────────────────────────────────
@@ -168,6 +204,8 @@ static const KeroseneApiV1* g_api       = nullptr;
 static void*                g_ctx       = nullptr;
 static int32_t              g_duration  = 60;  // seconds per location
 static int32_t              g_settle    = 5;   // seconds to wait before measuring
+static int32_t              g_drive_speed = 80; // km/h for drive mode
+static int32_t              g_arrive_radius = 20; // meters to consider "arrived"
 static bool                 g_running   = false;
 static bool                 g_vh_ok     = false;
 static char                 g_bench_tag[128] = "default";
@@ -348,10 +386,104 @@ static void on_start_bench(void*) {
     }
 }
 
+// ── Drive bench (drive between locations + PresentMon) ─────────────────────
+
+static void drive_bench_job(void*) {
+    if (g_locations.size() < 2) {
+        g_api->notify(g_ctx, "Need at least 2 locations for drive mode");
+        g_running = false;
+        return;
+    }
+    if (!g_pm_exe[0]) {
+        g_api->notify(g_ctx, "PresentMon not found");
+        g_running = false;
+        return;
+    }
+    Entity ped = player_ped_id();
+    if (ped.a == 0 && ped.b == 0) { g_api->notify(g_ctx, "No player ped"); g_running = false; return; }
+    if (!is_ped_in_any_vehicle(ped)) {
+        g_api->notify(g_ctx, "Get in a vehicle first!");
+        g_running = false;
+        return;
+    }
+
+    Entity vehicle = get_vehicle_ped_is_using(ped);
+    char msg[512];
+    size_t total = g_locations.size();
+    float speed = static_cast<float>(g_drive_speed) / 3.6f; // km/h → m/s
+    float radius = static_cast<float>(g_arrive_radius);
+
+    std::string pm_csv = make_csv_path("drive");
+    if (!start_presentmon(pm_csv.c_str())) {
+        g_api->notify(g_ctx, "Failed to start PresentMon");
+        g_running = false;
+        return;
+    }
+
+    snprintf(msg, sizeof(msg), "Drive bench: %zu legs, %d km/h, tag=%s",
+             total - 1, g_drive_speed, g_bench_tag);
+    g_api->notify(g_ctx, msg);
+    g_api->log(g_ctx, KEROSENE_LOG_INFO, msg);
+
+    for (size_t i = 1; i < total; i++) {
+        auto& dest = g_locations[i];
+        Vector3 target = { dest.x, dest.y, dest.z, 0 };
+
+        task_vehicle_drive_to_coord(ped, vehicle, dest.x, dest.y, dest.z, speed);
+
+        snprintf(msg, sizeof(msg), "[%zu/%zu] Driving to %s (%d km/h)...",
+                 i, total - 1, dest.name, g_drive_speed);
+        g_api->notify(g_ctx, msg);
+
+        // poll until arrival or timeout (5 min per leg)
+        int timeout_ms = 300 * 1000;
+        int elapsed = 0;
+        while (elapsed < timeout_ms) {
+            g_scriptWait(1000);
+            elapsed += 1000;
+
+            Vector3 pos = get_entity_coords(ped);
+            float dist = distance_3d(pos, target);
+            if (dist < radius) {
+                snprintf(msg, sizeof(msg), "[%zu/%zu] Arrived at %s",
+                         i, total - 1, dest.name);
+                g_api->notify(g_ctx, msg);
+                break;
+            }
+        }
+        if (elapsed >= timeout_ms) {
+            snprintf(msg, sizeof(msg), "[%zu/%zu] Timeout reaching %s, skipping",
+                     i, total - 1, dest.name);
+            g_api->notify(g_ctx, msg);
+            g_api->log(g_ctx, KEROSENE_LOG_WARNING, msg);
+        }
+    }
+
+    stop_presentmon();
+
+    snprintf(msg, sizeof(msg), "Drive bench done: %zu legs, CSV: %s", total - 1, pm_csv.c_str());
+    g_api->notify(g_ctx, msg);
+    g_api->log(g_ctx, KEROSENE_LOG_INFO, msg);
+
+    g_running = false;
+}
+
+static void on_start_drive_bench(void*) {
+    if (!g_vh_ok) { g_api->notify(g_ctx, "ViceHook not available"); return; }
+    if (g_running) { g_api->notify(g_ctx, "Run already in progress"); return; }
+    g_running = true;
+    if (g_api->post_job(g_ctx, "Drive bench", drive_bench_job, nullptr) != KEROSENE_OK) {
+        g_api->notify(g_ctx, "Failed to start job");
+        g_running = false;
+    }
+}
+
 // ── Menu callbacks ──────────────────────────────────────────────────────────
 
-static void on_duration_change(void*, int32_t val) { g_duration = val; }
-static void on_settle_change(void*, int32_t val)   { g_settle = val; }
+static void on_duration_change(void*, int32_t val)      { g_duration = val; }
+static void on_settle_change(void*, int32_t val)        { g_settle = val; }
+static void on_drive_speed_change(void*, int32_t val)   { g_drive_speed = val; }
+static void on_arrive_radius_change(void*, int32_t val) { g_arrive_radius = val; }
 static void on_count_text(void*, char* out, uint32_t cap) {
     snprintf(out, cap, "%zu location(s)", g_locations.size());
 }
@@ -371,7 +503,7 @@ kerosene_addon_info(KeroseneAddonInfoV1* out) {
     out->flags     = 0;
     strncpy(out->id,      "io.github.mykimy.pgo-profiler", sizeof(out->id) - 1);
     strncpy(out->name,    "PGO Profiler & Bench",          sizeof(out->name) - 1);
-    strncpy(out->version, "2.0.0",                         sizeof(out->version) - 1);
+    strncpy(out->version, "3.0.0",                         sizeof(out->version) - 1);
     return KEROSENE_OK;
 }
 
@@ -420,6 +552,20 @@ kerosene_addon_init(const KeroseneApiV1* api) {
         api->item_set_saved(g_ctx, tag, 1);
     }
 
+    // ── Drive settings ──
+    api->add_header(g_ctx, menu, "");
+    api->add_header(g_ctx, menu, "Drive Mode");
+
+    KeroItem spd = api->add_int(g_ctx, menu, "Drive speed",
+                                "AI driving speed in km/h",
+                                80, 20, 200, 10, "%d km/h", on_drive_speed_change, nullptr);
+    api->item_set_saved(g_ctx, spd, 1);
+
+    KeroItem rad = api->add_int(g_ctx, menu, "Arrival radius",
+                                "Distance in meters to consider arrived at destination",
+                                20, 5, 50, 5, "%dm", on_arrive_radius_change, nullptr);
+    api->item_set_saved(g_ctx, rad, 1);
+
     // ── Actions ──
     api->add_header(g_ctx, menu, "");
     api->add_header(g_ctx, menu, "Run");
@@ -432,6 +578,10 @@ kerosene_addon_init(const KeroseneApiV1* api) {
                     "Teleport + measure frametime at each location, export CSV",
                     on_start_bench, nullptr);
 
+    api->add_action(g_ctx, menu, "Start Drive Bench",
+                    "AI drives between locations while PresentMon records (must be in a vehicle)",
+                    on_start_drive_bench, nullptr);
+
     if (!g_vh_ok)
         api->log(g_ctx, KEROSENE_LOG_WARNING, "ViceHook.dll not found");
 
@@ -440,7 +590,7 @@ kerosene_addon_init(const KeroseneApiV1* api) {
         snprintf(pm_msg, sizeof(pm_msg), "PresentMon: %s", g_pm_exe);
         api->log(g_ctx, KEROSENE_LOG_INFO, pm_msg);
     } else {
-        api->log(g_ctx, KEROSENE_LOG_WARNING, "PresentMon not found — bench will use QPC only");
+        api->log(g_ctx, KEROSENE_LOG_WARNING, "PresentMon not found — bench/drive modes unavailable");
     }
 
     if (g_vh_ok)
