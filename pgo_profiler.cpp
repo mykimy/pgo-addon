@@ -565,22 +565,21 @@ static float g_tp_x, g_tp_y, g_tp_z;
 static void teleport_land_job(void*) {
     Entity ped = player_ped_id();
     if (ped.a == 0 && ped.b == 0) return;
-    // re-teleport every 500ms to cancel fall velocity while terrain streams
-    for (int i = 0; i < 6 && !g_stop_req; i++) {
+    for (int i = 0; i < 30; i++) {
         Vector3 pos = { g_tp_x, g_tp_y, g_tp_z, 0 };
         set_entity_coords(ped, pos);
         place_entity_on_ground(ped);
-        g_scriptWait(500);
+        g_scriptWait(300);
+        Vector3 a = get_entity_coords(ped);
+        g_scriptWait(200);
+        Vector3 b = get_entity_coords(ped);
+        if (fabsf(b.z - a.z) < 1.0f) break;
     }
-    set_entity_invincible(ped, false);
-    set_entity_can_be_damaged(ped, true);
 }
 
 static void teleport_to(float x, float y, float z) {
     Entity ped = player_ped_id();
     if (ped.a == 0 && ped.b == 0) return;
-    set_entity_invincible(ped, true);
-    set_entity_can_be_damaged(ped, false);
     if (z < 1.0f) z = 30.0f;
     g_tp_x = x; g_tp_y = y; g_tp_z = z;
     Vector3 pos = { x, y, z, 0 };
