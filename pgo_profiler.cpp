@@ -521,11 +521,11 @@ static void on_clear_sections(void*) {
     g_api->notify(g_ctx, "All sections cleared");
 }
 
-static KeroItem g_wth_item = nullptr;
+static KeroItem g_wth_item = 0;
 
 static void on_sec_weather_change(void*, int32_t val) {
     g_sec_weather = val;
-    if (g_wth_item && g_api && KEROSENE_API_HAS(g_api, item_set_text))
+    if (g_wth_item != 0 && g_api && KEROSENE_API_HAS(g_api, item_set_text))
         if (val >= 0 && val < NUM_WEATHER_PRESETS)
             g_api->item_set_text(g_ctx, g_wth_item, WEATHER_PRESETS[val]);
 }
