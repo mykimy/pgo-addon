@@ -257,11 +257,13 @@ static bool find_presentmon() {
 static bool start_presentmon(const char* csv_path) {
     if (!g_pm_exe[0]) return false;
     strncpy(g_pm_csv, csv_path, sizeof(g_pm_csv) - 1);
+
+    DWORD pid = GetCurrentProcessId();
     char cmdline[2048];
     snprintf(cmdline, sizeof(cmdline),
              "\"%s\" --stop_existing_session --terminate_on_proc_exit "
-             "--process_name vodka.exe --output_file \"%s\"",
-             g_pm_exe, csv_path);
+             "--process_id %lu --output_file \"%s\"",
+             g_pm_exe, pid, csv_path);
     STARTUPINFOA si = {}; si.cb = sizeof(si);
     PROCESS_INFORMATION pi = {};
     if (!CreateProcessA(nullptr, cmdline, nullptr, nullptr, FALSE,
@@ -269,6 +271,17 @@ static bool start_presentmon(const char* csv_path) {
         return false;
     CloseHandle(pi.hThread);
     g_pm_process = pi.hProcess;
+
+    Sleep(1500);
+    DWORD exitCode = 0;
+    if (GetExitCodeProcess(g_pm_process, &exitCode) && exitCode != STILL_ACTIVE) {
+        char msg[256];
+        snprintf(msg, sizeof(msg), "PresentMon exited immediately (code %lu) — CSV won't be recorded", exitCode);
+        if (g_api) g_api->notify(g_ctx, msg);
+        CloseHandle(g_pm_process);
+        g_pm_process = nullptr;
+        return false;
+    }
     return true;
 }
 
