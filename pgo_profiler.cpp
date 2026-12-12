@@ -188,7 +188,7 @@ static float distance_3d(Vector3 a, Vector3 b) {
     return sqrtf(dx*dx + dy*dy + dz*dz);
 }
 
-// ── Teleport safety ───────────────────────────────────────────────────────
+// ── God mode ──────────────────────────────────────────────────────────────
 
 static void set_entity_invincible(Entity e, bool toggle) {
     g_nativeInit(0x3bd903475a3c78c9ull);
@@ -204,11 +204,42 @@ static void set_entity_can_be_damaged(Entity e, bool toggle) {
     g_nativeCall();
 }
 
-static void place_entity_on_ground(Entity e) {
-    g_nativeInit(0x6188d2d66a786ec4ull);
+static void set_entity_proofs(Entity e, int flags, bool toggle) {
+    g_nativeInit(0x9076f4470511f663ull);
     push_entity(e);
-    push_int(0);
+    push_int(flags);
+    push_int(toggle ? 1 : 0);
     g_nativeCall();
+}
+
+static void set_entity_max_health(Entity e, int health) {
+    g_nativeInit(0x7a68274ae9918309ull);
+    push_entity(e);
+    push_int(health);
+    g_nativeCall();
+}
+
+static void set_entity_health(Entity e, int health) {
+    g_nativeInit(0x742054ea53d89812ull);
+    push_entity(e);
+    push_int(health);
+    g_nativeCall();
+}
+
+static void enable_god_mode(Entity ped) {
+    set_entity_invincible(ped, true);
+    set_entity_can_be_damaged(ped, false);
+    set_entity_proofs(ped, 0xFF, true);
+    set_entity_max_health(ped, 99999);
+    set_entity_health(ped, 99999);
+}
+
+static void disable_god_mode(Entity ped) {
+    set_entity_invincible(ped, false);
+    set_entity_can_be_damaged(ped, true);
+    set_entity_proofs(ped, 0xFF, false);
+    set_entity_max_health(ped, 200);
+    set_entity_health(ped, 200);
 }
 
 // ── Police & density ──────────────────────────────────────────────────────
@@ -560,32 +591,21 @@ static std::string make_csv_path(const char* prefix) {
 
 // ── Teleport helper ─────────────────────────────────────────────────────────
 
-static float g_tp_x, g_tp_y, g_tp_z;
-
-static void teleport_land_job(void*) {
+static void teleport_godoff_job(void*) {
+    g_scriptWait(5000);
     Entity ped = player_ped_id();
     if (ped.a == 0 && ped.b == 0) return;
-    for (int i = 0; i < 30; i++) {
-        Vector3 pos = { g_tp_x, g_tp_y, g_tp_z, 0 };
-        set_entity_coords(ped, pos);
-        place_entity_on_ground(ped);
-        g_scriptWait(300);
-        Vector3 a = get_entity_coords(ped);
-        g_scriptWait(200);
-        Vector3 b = get_entity_coords(ped);
-        if (fabsf(b.z - a.z) < 1.0f) break;
-    }
+    disable_god_mode(ped);
 }
 
 static void teleport_to(float x, float y, float z) {
     Entity ped = player_ped_id();
     if (ped.a == 0 && ped.b == 0) return;
     if (z < 1.0f) z = 30.0f;
-    g_tp_x = x; g_tp_y = y; g_tp_z = z;
+    enable_god_mode(ped);
     Vector3 pos = { x, y, z, 0 };
     set_entity_coords(ped, pos);
-    place_entity_on_ground(ped);
-    if (g_api) g_api->post_job(g_ctx, "tp_land", teleport_land_job, nullptr);
+    if (g_api) g_api->post_job(g_ctx, "tp_god", teleport_godoff_job, nullptr);
 }
 
 // ── Vehicle spawn helper ────────────────────────────────────────────────────
@@ -890,7 +910,8 @@ static void drive_bench_job(void*) {
         return;
     }
 
-    // disable police for the duration of the bench
+    // god mode + disable police for the duration of the bench
+    enable_god_mode(ped);
     set_max_wanted_level(0);
     clear_player_wanted_level(ped);
     set_police_ignore_player(ped, true);
@@ -963,6 +984,7 @@ static void drive_bench_job(void*) {
         int elapsed = 0;
         while (elapsed < timeout_ms && !g_stop_req) {
             apply_density_and_police(ped, density);
+            set_entity_health(ped, 99999);
             g_scriptWait(1000);
             elapsed += 1000;
             Vector3 pos = get_entity_coords(ped);
@@ -981,7 +1003,8 @@ static void drive_bench_job(void*) {
 
     stop_presentmon();
 
-    // restore police & traffic
+    // restore god mode, police & traffic
+    disable_god_mode(ped);
     set_max_wanted_level(5);
     set_police_ignore_player(ped, false);
 
