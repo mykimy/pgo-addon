@@ -470,10 +470,17 @@ static std::string make_csv_path(const char* prefix) {
 static void teleport_to(float x, float y, float z) {
     Entity ped = player_ped_id();
     if (ped.a == 0 && ped.b == 0) return;
-    // z=0 in Kerosene data means "find the ground"; teleport high and let gravity land
-    if (z < 1.0f) z = 300.0f;
-    Vector3 pos = { x, y, z, 0 };
-    set_entity_coords(ped, pos);
+    if (z < 1.0f) {
+        // z=0 in Kerosene data = "find ground"; two-step: stream terrain, then drop near ground
+        Vector3 high = { x, y, 200.0f, 0 };
+        set_entity_coords(ped, high);
+        if (g_scriptWait) g_scriptWait(2000);
+        Vector3 low = { x, y, 50.0f, 0 };
+        set_entity_coords(ped, low);
+    } else {
+        Vector3 pos = { x, y, z, 0 };
+        set_entity_coords(ped, pos);
+    }
 }
 
 // ── Vehicle spawn helper ────────────────────────────────────────────────────
@@ -775,18 +782,24 @@ static void drive_bench_job(void*) {
             set_weather_type(WEATHER_PRESETS[sec.weather_idx]);
         set_clock_time(sec.hour, 0, 0);
 
-        // teleport to start (z=0 means "find ground" in Kerosene data)
-        float sz = (sec.start_z < 1.0f) ? 300.0f : sec.start_z;
-        Vector3 start = { sec.start_x, sec.start_y, sz, 0 };
-        set_entity_coords(ped, start);
+        // teleport to start — two-step when z=0: stream terrain then drop near ground
+        if (sec.start_z < 1.0f) {
+            Vector3 high = { sec.start_x, sec.start_y, 200.0f, 0 };
+            set_entity_coords(ped, high);
+            g_scriptWait(2000);
+            Vector3 low = { sec.start_x, sec.start_y, 50.0f, 0 };
+            set_entity_coords(ped, low);
+        } else {
+            Vector3 start = { sec.start_x, sec.start_y, sec.start_z, 0 };
+            set_entity_coords(ped, start);
+        }
 
         snprintf(msg, sizeof(msg), "[%zu/%zu] %s->%s | %s %dh — spawning %s...",
                  i + 1, total, sec.start_name, sec.end_name,
                  WEATHER_PRESETS[sec.weather_idx], sec.hour, sec.vehicle);
         g_api->notify(g_ctx, msg);
 
-        // wait for terrain to stream in at the teleport destination
-        g_scriptWait(3000);
+        g_scriptWait(1000);
 
         // clean up previous spawned vehicle
         if (spawned_vehicle.a != 0 || spawned_vehicle.b != 0)
@@ -795,7 +808,7 @@ static void drive_bench_job(void*) {
         // spawn the section's vehicle and put the player in it
         Entity vehicle = {};
         if (g_spawnVehicle && sec.vehicle[0] != '\0') {
-            float spz = (sec.start_z < 1.0f) ? 300.0f : (sec.start_z + 1.0f);
+            float spz = (sec.start_z < 1.0f) ? 50.0f : (sec.start_z + 1.0f);
             vehicle = spawn_vehicle_at(sec.vehicle, sec.start_x, sec.start_y, spz, 0.0f);
             if (vehicle.a != 0 || vehicle.b != 0) {
                 g_scriptWait(500);
