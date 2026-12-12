@@ -4,6 +4,7 @@
 // ViceHook natives + spawnVehicle resolved at runtime via GetProcAddress.
 
 #include <windows.h>
+#include <shellapi.h>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -259,18 +260,22 @@ static bool start_presentmon(const char* csv_path) {
     strncpy(g_pm_csv, csv_path, sizeof(g_pm_csv) - 1);
 
     DWORD pid = GetCurrentProcessId();
-    char cmdline[2048];
-    snprintf(cmdline, sizeof(cmdline),
-             "\"%s\" --stop_existing_session --terminate_on_proc_exit "
+    char params[2048];
+    snprintf(params, sizeof(params),
+             "--stop_existing_session --terminate_on_proc_exit "
              "--process_id %lu --output_file \"%s\"",
-             g_pm_exe, pid, csv_path);
-    STARTUPINFOA si = {}; si.cb = sizeof(si);
-    PROCESS_INFORMATION pi = {};
-    if (!CreateProcessA(nullptr, cmdline, nullptr, nullptr, FALSE,
-                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+             pid, csv_path);
+
+    SHELLEXECUTEINFOA sei = {};
+    sei.cbSize = sizeof(sei);
+    sei.fMask  = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    sei.lpVerb = "runas";
+    sei.lpFile = g_pm_exe;
+    sei.lpParameters = params;
+    sei.nShow  = SW_HIDE;
+    if (!ShellExecuteExA(&sei) || !sei.hProcess)
         return false;
-    CloseHandle(pi.hThread);
-    g_pm_process = pi.hProcess;
+    g_pm_process = sei.hProcess;
 
     Sleep(1500);
     DWORD exitCode = 0;

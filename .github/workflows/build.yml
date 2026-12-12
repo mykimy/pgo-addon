@@ -21,7 +21,7 @@ jobs:
 
       - name: Build addon
         run: |
-          cl /nologo /std:c++17 /O2 /EHsc /MT /LD pgo_profiler.cpp /Fe:PGOProfiler.asi /link /NOLOGO
+          cl /nologo /std:c++17 /O2 /EHsc /MT /LD pgo_profiler.cpp /Fe:PGOProfiler.asi /link /NOLOGO shell32.lib
 
       - uses: actions/upload-artifact@v4
         with:
