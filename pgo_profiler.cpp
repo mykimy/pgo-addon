@@ -475,7 +475,7 @@ static void teleport_to(float x, float y, float z) {
         Vector3 high = { x, y, 200.0f, 0 };
         set_entity_coords(ped, high);
         if (g_scriptWait) g_scriptWait(2000);
-        Vector3 low = { x, y, 50.0f, 0 };
+        Vector3 low = { x, y, 5.0f, 0 };
         set_entity_coords(ped, low);
     } else {
         Vector3 pos = { x, y, z, 0 };
@@ -787,7 +787,7 @@ static void drive_bench_job(void*) {
             Vector3 high = { sec.start_x, sec.start_y, 200.0f, 0 };
             set_entity_coords(ped, high);
             g_scriptWait(2000);
-            Vector3 low = { sec.start_x, sec.start_y, 50.0f, 0 };
+            Vector3 low = { sec.start_x, sec.start_y, 5.0f, 0 };
             set_entity_coords(ped, low);
         } else {
             Vector3 start = { sec.start_x, sec.start_y, sec.start_z, 0 };
@@ -808,7 +808,7 @@ static void drive_bench_job(void*) {
         // spawn the section's vehicle and put the player in it
         Entity vehicle = {};
         if (g_spawnVehicle && sec.vehicle[0] != '\0') {
-            float spz = (sec.start_z < 1.0f) ? 50.0f : (sec.start_z + 1.0f);
+            float spz = (sec.start_z < 1.0f) ? 5.0f : (sec.start_z + 1.0f);
             vehicle = spawn_vehicle_at(sec.vehicle, sec.start_x, sec.start_y, spz, 0.0f);
             if (vehicle.a != 0 || vehicle.b != 0) {
                 g_scriptWait(500);
@@ -833,7 +833,7 @@ static void drive_bench_job(void*) {
             continue;
         }
 
-        float ez = (sec.end_z < 1.0f) ? 50.0f : sec.end_z;
+        float ez = (sec.end_z < 1.0f) ? 5.0f : sec.end_z;
         Vector3 target = { sec.end_x, sec.end_y, ez, 0 };
         task_vehicle_drive_to_coord(ped, vehicle, sec.end_x, sec.end_y, ez, speed);
 
