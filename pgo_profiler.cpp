@@ -106,13 +106,14 @@ static void task_vehicle_drive_to_coord(Entity ped, Entity vehicle, float x, flo
     g_nativeInit(0x9A6288581D5D55D0ull); // TASK_VEHICLE_DRIVE_TO_COORD
     push_entity(ped);
     push_entity(vehicle);
-    push_float(x); push_float(y); push_float(z);
+    Vector3 dest = { x, y, z, 0 };
+    push_vec3(dest);        // coords as packed Vector3 (2 pushes, not 3)
     push_float(speed);
-    push_int(0);        // p6
-    push_int(0);        // vehicleModel
-    push_int(786468);   // drivingMode: rush, ignore traffic lights
-    push_float(5.0f);   // stopRange
-    push_float(-1.0f);  // straightLineDistance (-1 = use roads)
+    push_int(0);            // p6
+    push_int(0);            // vehicleModel
+    push_int(786468);       // drivingMode: rush, ignore traffic lights
+    push_float(5.0f);       // stopRange
+    push_float(-1.0f);      // straightLineDistance (-1 = use roads)
     g_nativeCall();
 }
 
