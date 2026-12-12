@@ -177,7 +177,7 @@ static void task_vehicle_drive_to_coord(Entity ped, Entity vehicle, float x, flo
     push_float(speed);
     push_int(0);
     push_int(0);
-    push_int(2883621);
+    push_int(2884133);
     push_float(10.0f);
     push_float(-1.0f);
     g_nativeCall();
@@ -429,6 +429,7 @@ static KeroItem g_veh_item   = 0;
 
 // sub-menus
 static KeroMenu g_loc_menu         = 0;
+static KeroMenu g_near_menu        = 0;
 static KeroMenu g_vehicle_menu     = 0;
 static std::vector<KeroMenu> g_loc_region_menus;
 static char    g_selected_loc_name[64] = "";
@@ -620,6 +621,62 @@ static void build_location_menus() {
             }
         }
     }
+}
+
+static void rebuild_near_menu() {
+    if (!g_api || !g_near_menu || !g_vh_ok) return;
+    if (KEROSENE_API_HAS(g_api, menu_clear))
+        g_api->menu_clear(g_ctx, g_near_menu);
+
+    g_api->add_action(g_ctx, g_near_menu, "Refresh",
+                      "Update list from current position", [](void*) { rebuild_near_menu(); }, nullptr);
+    g_api->add_header(g_ctx, g_near_menu, "");
+
+    Entity ped = player_ped_id();
+    if (ped.a == 0 && ped.b == 0) {
+        g_api->add_info(g_ctx, g_near_menu, "Error", "No player ped", nullptr, nullptr);
+        return;
+    }
+    Vector3 pos = get_entity_coords(ped);
+
+    struct NearLoc { size_t idx; float dist; };
+    std::vector<NearLoc> nearby;
+    for (size_t i = 0; i < g_kero_locs.size(); i++) {
+        auto& loc = g_kero_locs[i];
+        float dx = loc.x - pos.x, dy = loc.y - pos.y;
+        float d = sqrtf(dx * dx + dy * dy);
+        if (d <= 5000.0f)
+            nearby.push_back({ i, d });
+    }
+    for (size_t i = 0; i < nearby.size(); i++)
+        for (size_t j = i + 1; j < nearby.size(); j++)
+            if (nearby[j].dist < nearby[i].dist)
+                std::swap(nearby[i], nearby[j]);
+
+    if (nearby.empty()) {
+        g_api->add_info(g_ctx, g_near_menu, "None", "No locations within 5 km", nullptr, nullptr);
+        return;
+    }
+
+    std::vector<std::string> seen;
+    int count = 0;
+    for (auto& nl : nearby) {
+        if (count >= 50) break;
+        auto& loc = g_kero_locs[nl.idx];
+        bool dup = false;
+        for (auto& s : seen) if (s == loc.name) { dup = true; break; }
+        if (dup) continue;
+        seen.push_back(loc.name);
+        char desc[128];
+        snprintf(desc, sizeof(desc), "%.0fm — %s", nl.dist, loc.category.c_str());
+        g_api->add_action(g_ctx, g_near_menu, loc.name.c_str(), desc,
+                          on_pick_location, (void*)(uintptr_t)nl.idx);
+        count++;
+    }
+
+    char msg[64];
+    snprintf(msg, sizeof(msg), "%d locations within 5 km", count);
+    g_api->notify(g_ctx, msg);
 }
 
 static void build_vehicle_menu() {
@@ -984,9 +1041,20 @@ kerosene_addon_init(const KeroseneApiV1* api) {
 
     // ── Sub-menus (created after main page) ──
     g_loc_menu     = api->menu_create(g_ctx, "Locations");
+    g_near_menu    = api->menu_create(g_ctx, "Near");
     g_vehicle_menu = api->menu_create(g_ctx, "Vehicle");
+
+    // Near link at top of Locations menu (before regions)
+    api->add_link(g_ctx, g_loc_menu, "Near >>",
+                  "Locations within 5 km", g_near_menu);
+    api->add_header(g_ctx, g_loc_menu, "");
+
     build_location_menus();
     build_vehicle_menu();
+
+    // initial Near menu: just the Refresh button
+    api->add_action(g_ctx, g_near_menu, "Refresh",
+                    "Update list from current position", [](void*) { rebuild_near_menu(); }, nullptr);
 
     // ── Data info ──
     api->add_header(g_ctx, menu, "Data");
