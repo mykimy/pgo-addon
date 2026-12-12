@@ -122,6 +122,39 @@ static float distance_3d(Vector3 a, Vector3 b) {
     return sqrtf(dx*dx + dy*dy + dz*dz);
 }
 
+// ── Weather & time natives ─────────────────────────────────────────────────
+
+static const char* WEATHER_PRESETS[] = {
+    "CLEAR", "EXTRASUNNY", "CLOUDS", "OVERCAST", "RAIN", "THUNDER", "FOGGY"
+};
+static const int NUM_WEATHER_PRESETS = 7;
+
+static uint32_t get_hash_key(const char* str) {
+    g_nativeInit(0x36D40BF6D8EA1B16ull); // GET_HASH_KEY
+    g_nativePush64(reinterpret_cast<uint64_t>(str));
+    uint64_t* r = g_nativeCall();
+    return r ? static_cast<uint32_t>(*r) : 0;
+}
+
+static void set_weather_type(const char* weather) {
+    uint32_t hash = get_hash_key(weather);
+    g_nativeInit(0x01F6A4A5A6E8B0E5ull); // SET_WEATHER_TYPE
+    g_nativePush64(hash);
+    push_int(1); push_int(0); push_int(0);
+    push_float(1.0f);
+    push_int(0); push_int(0);
+    g_nativeCall();
+}
+
+static void set_clock_time(int hour, int minute, int second) {
+    g_nativeInit(0x04D21127C5AD3A60ull); // SET_CLOCK_TIME
+    push_int(hour);
+    push_int(minute);
+    push_int(second);
+    push_int(1);
+    g_nativeCall();
+}
+
 // ── PresentMon sidecar ──────────────────────────────────────────────────────
 
 static HANDLE g_pm_process = nullptr;
@@ -201,18 +234,36 @@ struct Location {
     float x, y, z;
 };
 
+struct Section {
+    char start_name[64];
+    float start_x, start_y, start_z;
+    char end_name[64];
+    float end_x, end_y, end_z;
+    int weather_idx;    // index into WEATHER_PRESETS
+    int hour;           // 0-23
+    char vehicle[64];   // label for CSV
+};
+
 static const KeroseneApiV1* g_api       = nullptr;
 static void*                g_ctx       = nullptr;
 static int32_t              g_duration  = 60;  // seconds per location
 static int32_t              g_settle    = 5;   // seconds to wait before measuring
-static int32_t              g_drive_speed = 150; // km/h for drive mode
+static int32_t              g_drive_speed = 150; // drive mode speed
 static int32_t              g_arrive_radius = 20; // meters to consider "arrived"
 static bool                 g_running   = false;
 static bool                 g_vh_ok     = false;
 static char                 g_bench_tag[128] = "default";
 
 static std::vector<Location> g_locations;
+static std::vector<Section>  g_sections;
 static char g_data_dir[512] = {};
+
+// section editing state
+static int32_t g_sec_weather = 0;     // weather preset index
+static int32_t g_sec_hour    = 12;    // hour of day
+static char    g_sec_vehicle[64] = "default";
+static bool    g_has_start   = false; // start position saved?
+static Section g_pending;             // section being built
 
 // ── File I/O ────────────────────────────────────────────────────────────────
 
@@ -237,6 +288,39 @@ static void load_locations() {
     while (fgets(line, sizeof(line), f)) {
         if (sscanf(line, "%63s %f %f %f", loc.name, &loc.x, &loc.y, &loc.z) == 4)
             g_locations.push_back(loc);
+    }
+    fclose(f);
+}
+
+// ── Sections I/O ───────────────────────────────────────────────────────────
+
+static std::string sections_path() {
+    return std::string(g_data_dir) + "sections.txt";
+}
+
+static void save_sections() {
+    FILE* f = fopen(sections_path().c_str(), "w");
+    if (!f) return;
+    for (auto& s : g_sections)
+        fprintf(f, "%s %.2f %.2f %.2f %s %.2f %.2f %.2f %d %d %s\n",
+                s.start_name, s.start_x, s.start_y, s.start_z,
+                s.end_name, s.end_x, s.end_y, s.end_z,
+                s.weather_idx, s.hour, s.vehicle);
+    fclose(f);
+}
+
+static void load_sections() {
+    g_sections.clear();
+    FILE* f = fopen(sections_path().c_str(), "r");
+    if (!f) return;
+    Section s;
+    char line[512];
+    while (fgets(line, sizeof(line), f)) {
+        if (sscanf(line, "%63s %f %f %f %63s %f %f %f %d %d %63s",
+                   s.start_name, &s.start_x, &s.start_y, &s.start_z,
+                   s.end_name, &s.end_x, &s.end_y, &s.end_z,
+                   &s.weather_idx, &s.hour, s.vehicle) == 11)
+            g_sections.push_back(s);
     }
     fclose(f);
 }
@@ -387,11 +471,78 @@ static void on_start_bench(void*) {
     }
 }
 
-// ── Drive bench (drive between locations + PresentMon) ─────────────────────
+// ── Section callbacks ──────────────────────────────────────────────────────
+
+static void on_save_start(void*) {
+    if (!g_vh_ok) { g_api->notify(g_ctx, "ViceHook not available"); return; }
+    Entity ped = player_ped_id();
+    if (ped.a == 0 && ped.b == 0) { g_api->notify(g_ctx, "No player ped"); return; }
+
+    Vector3 pos = get_entity_coords(ped);
+    memset(&g_pending, 0, sizeof(g_pending));
+    snprintf(g_pending.start_name, sizeof(g_pending.start_name), "s%zu_a", g_sections.size() + 1);
+    g_pending.start_x = pos.x; g_pending.start_y = pos.y; g_pending.start_z = pos.z;
+    g_has_start = true;
+
+    char msg[128];
+    snprintf(msg, sizeof(msg), "Start saved: %.1f, %.1f, %.1f — now go to end and press Save End",
+             pos.x, pos.y, pos.z);
+    g_api->notify(g_ctx, msg);
+}
+
+static void on_save_end(void*) {
+    if (!g_vh_ok) { g_api->notify(g_ctx, "ViceHook not available"); return; }
+    if (!g_has_start) { g_api->notify(g_ctx, "Save a start position first!"); return; }
+    Entity ped = player_ped_id();
+    if (ped.a == 0 && ped.b == 0) { g_api->notify(g_ctx, "No player ped"); return; }
+
+    Vector3 pos = get_entity_coords(ped);
+    snprintf(g_pending.end_name, sizeof(g_pending.end_name), "s%zu_b", g_sections.size() + 1);
+    g_pending.end_x = pos.x; g_pending.end_y = pos.y; g_pending.end_z = pos.z;
+    g_pending.weather_idx = g_sec_weather;
+    g_pending.hour = g_sec_hour;
+    strncpy(g_pending.vehicle, g_sec_vehicle, sizeof(g_pending.vehicle) - 1);
+    g_sections.push_back(g_pending);
+    save_sections();
+    g_has_start = false;
+
+    char msg[256];
+    snprintf(msg, sizeof(msg), "Section #%zu saved: %s→%s, %s, %dh, %s",
+             g_sections.size(), g_pending.start_name, g_pending.end_name,
+             WEATHER_PRESETS[g_pending.weather_idx], g_pending.hour, g_pending.vehicle);
+    g_api->notify(g_ctx, msg);
+    g_api->log(g_ctx, KEROSENE_LOG_INFO, msg);
+}
+
+static void on_clear_sections(void*) {
+    g_sections.clear();
+    save_sections();
+    g_has_start = false;
+    g_api->notify(g_ctx, "All sections cleared");
+}
+
+static KeroItem g_wth_item = nullptr;
+
+static void on_sec_weather_change(void*, int32_t val) {
+    g_sec_weather = val;
+    if (g_wth_item && g_api && KEROSENE_API_HAS(g_api, item_set_text))
+        if (val >= 0 && val < NUM_WEATHER_PRESETS)
+            g_api->item_set_text(g_ctx, g_wth_item, WEATHER_PRESETS[val]);
+}
+static void on_sec_hour_change(void*, int32_t val)    { g_sec_hour = val; }
+static void on_sec_vehicle_change(void*, const char* val) {
+    strncpy(g_sec_vehicle, val, sizeof(g_sec_vehicle) - 1);
+    g_sec_vehicle[sizeof(g_sec_vehicle) - 1] = '\0';
+}
+static void on_sec_count_text(void*, char* out, uint32_t cap) {
+    snprintf(out, cap, "%zu section(s)", g_sections.size());
+}
+
+// ── Drive bench (sections: teleport to start → drive to end) ──────────────
 
 static void drive_bench_job(void*) {
-    if (g_locations.size() < 2) {
-        g_api->notify(g_ctx, "Need at least 2 locations for drive mode");
+    if (g_sections.empty()) {
+        g_api->notify(g_ctx, "No sections — save start/end pairs first");
         g_running = false;
         return;
     }
@@ -410,8 +561,8 @@ static void drive_bench_job(void*) {
 
     Entity vehicle = get_vehicle_ped_is_using(ped);
     char msg[512];
-    size_t total = g_locations.size();
-    float speed = static_cast<float>(g_drive_speed); // raw value, game caps to vehicle max
+    size_t total = g_sections.size();
+    float speed = static_cast<float>(g_drive_speed);
     float radius = static_cast<float>(g_arrive_radius);
 
     std::string pm_csv = make_csv_path("drive");
@@ -421,22 +572,37 @@ static void drive_bench_job(void*) {
         return;
     }
 
-    snprintf(msg, sizeof(msg), "Drive bench: %zu legs, %d km/h, tag=%s",
-             total - 1, g_drive_speed, g_bench_tag);
+    snprintf(msg, sizeof(msg), "Drive bench: %zu sections, tag=%s", total, g_bench_tag);
     g_api->notify(g_ctx, msg);
     g_api->log(g_ctx, KEROSENE_LOG_INFO, msg);
 
-    for (size_t i = 1; i < total; i++) {
-        auto& dest = g_locations[i];
-        Vector3 target = { dest.x, dest.y, dest.z, 0 };
+    for (size_t i = 0; i < total; i++) {
+        auto& sec = g_sections[i];
 
-        task_vehicle_drive_to_coord(ped, vehicle, dest.x, dest.y, dest.z, speed);
+        // set weather & time
+        if (sec.weather_idx >= 0 && sec.weather_idx < NUM_WEATHER_PRESETS)
+            set_weather_type(WEATHER_PRESETS[sec.weather_idx]);
+        set_clock_time(sec.hour, 0, 0);
 
-        snprintf(msg, sizeof(msg), "[%zu/%zu] Driving to %s (%d km/h)...",
-                 i, total - 1, dest.name, g_drive_speed);
+        // teleport to start
+        Vector3 start = { sec.start_x, sec.start_y, sec.start_z, 0 };
+        set_entity_coords(ped, start);
+
+        snprintf(msg, sizeof(msg), "[%zu/%zu] %s→%s | %s %dh %s — settling %ds...",
+                 i + 1, total, sec.start_name, sec.end_name,
+                 WEATHER_PRESETS[sec.weather_idx], sec.hour, sec.vehicle, g_settle);
+        g_api->notify(g_ctx, msg);
+        g_api->log(g_ctx, KEROSENE_LOG_INFO, msg);
+
+        g_scriptWait(static_cast<DWORD>(g_settle * 1000));
+
+        // drive to end
+        Vector3 target = { sec.end_x, sec.end_y, sec.end_z, 0 };
+        task_vehicle_drive_to_coord(ped, vehicle, sec.end_x, sec.end_y, sec.end_z, speed);
+
+        snprintf(msg, sizeof(msg), "[%zu/%zu] Driving to %s...", i + 1, total, sec.end_name);
         g_api->notify(g_ctx, msg);
 
-        // poll until arrival or timeout (5 min per leg)
         int timeout_ms = 300 * 1000;
         int elapsed = 0;
         while (elapsed < timeout_ms) {
@@ -447,14 +613,14 @@ static void drive_bench_job(void*) {
             float dist = distance_3d(pos, target);
             if (dist < radius) {
                 snprintf(msg, sizeof(msg), "[%zu/%zu] Arrived at %s",
-                         i, total - 1, dest.name);
+                         i + 1, total, sec.end_name);
                 g_api->notify(g_ctx, msg);
                 break;
             }
         }
         if (elapsed >= timeout_ms) {
-            snprintf(msg, sizeof(msg), "[%zu/%zu] Timeout reaching %s, skipping",
-                     i, total - 1, dest.name);
+            snprintf(msg, sizeof(msg), "[%zu/%zu] Timeout reaching %s",
+                     i + 1, total, sec.end_name);
             g_api->notify(g_ctx, msg);
             g_api->log(g_ctx, KEROSENE_LOG_WARNING, msg);
         }
@@ -462,7 +628,7 @@ static void drive_bench_job(void*) {
 
     stop_presentmon();
 
-    snprintf(msg, sizeof(msg), "Drive bench done: %zu legs, CSV: %s", total - 1, pm_csv.c_str());
+    snprintf(msg, sizeof(msg), "Drive bench done: %zu sections, CSV: %s", total, pm_csv.c_str());
     g_api->notify(g_ctx, msg);
     g_api->log(g_ctx, KEROSENE_LOG_INFO, msg);
 
@@ -504,7 +670,7 @@ kerosene_addon_info(KeroseneAddonInfoV1* out) {
     out->flags     = 0;
     strncpy(out->id,      "io.github.mykimy.pgo-profiler", sizeof(out->id) - 1);
     strncpy(out->name,    "PGO Profiler & Bench",          sizeof(out->name) - 1);
-    strncpy(out->version, "3.0.0",                         sizeof(out->version) - 1);
+    strncpy(out->version, "4.0.0",                         sizeof(out->version) - 1);
     return KEROSENE_OK;
 }
 
@@ -520,6 +686,7 @@ kerosene_addon_init(const KeroseneApiV1* api) {
 
     api->get_data_dir(g_ctx, g_data_dir, sizeof(g_data_dir));
     load_locations();
+    load_sections();
 
     KeroMenu menu = api->menu_create(g_ctx, "PGO & Bench");
     if (!menu) return KEROSENE_ERROR;
@@ -553,17 +720,48 @@ kerosene_addon_init(const KeroseneApiV1* api) {
         api->item_set_saved(g_ctx, tag, 1);
     }
 
-    // ── Drive settings ──
+    // ── Sections (drive bench) ──
     api->add_header(g_ctx, menu, "");
-    api->add_header(g_ctx, menu, "Drive Mode");
+    api->add_header(g_ctx, menu, "Sections (Drive Bench)");
 
+    api->add_info(g_ctx, menu, "Sections", "Number of drive sections", on_sec_count_text, nullptr);
+
+    KeroItem wth = api->add_int(g_ctx, menu, "Weather",
+                                "Weather preset for next section",
+                                0, 0, NUM_WEATHER_PRESETS - 1, 1, "%d", on_sec_weather_change, nullptr);
+    g_wth_item = wth;
+    if (KEROSENE_API_HAS(api, item_set_text))
+        api->item_set_text(g_ctx, wth, WEATHER_PRESETS[0]);
+    api->item_set_saved(g_ctx, wth, 1);
+
+    KeroItem hr = api->add_int(g_ctx, menu, "Hour",
+                               "Time of day for next section (0-23)",
+                               12, 0, 23, 1, "%dh", on_sec_hour_change, nullptr);
+    api->item_set_saved(g_ctx, hr, 1);
+
+    if (KEROSENE_API_HAS(api, add_text_input)) {
+        KeroItem veh = api->add_text_input(g_ctx, menu, "Vehicle",
+                                           "Vehicle label for CSV (e.g. sultan, adder)",
+                                           "Vehicle", "default", on_sec_vehicle_change, nullptr);
+        api->item_set_saved(g_ctx, veh, 1);
+    }
+
+    api->add_action(g_ctx, menu, "Save Start",
+                    "Record current position as section start", on_save_start, nullptr);
+    api->add_action(g_ctx, menu, "Save End",
+                    "Record current position as section end (creates section with current settings)",
+                    on_save_end, nullptr);
+    api->add_action(g_ctx, menu, "Clear Sections",
+                    "Remove all saved sections", on_clear_sections, nullptr);
+
+    // ── Drive settings ──
     KeroItem spd = api->add_int(g_ctx, menu, "Drive speed",
-                                "AI driving speed in km/h",
-                                150, 20, 300, 10, "%d km/h", on_drive_speed_change, nullptr);
+                                "AI driving speed",
+                                150, 20, 300, 10, "%d", on_drive_speed_change, nullptr);
     api->item_set_saved(g_ctx, spd, 1);
 
     KeroItem rad = api->add_int(g_ctx, menu, "Arrival radius",
-                                "Distance in meters to consider arrived at destination",
+                                "Distance to consider arrived",
                                 20, 5, 50, 5, "%dm", on_arrive_radius_change, nullptr);
     api->item_set_saved(g_ctx, rad, 1);
 
@@ -580,7 +778,7 @@ kerosene_addon_init(const KeroseneApiV1* api) {
                     on_start_bench, nullptr);
 
     api->add_action(g_ctx, menu, "Start Drive Bench",
-                    "AI drives between locations while PresentMon records (must be in a vehicle)",
+                    "Drive through sections (weather+time+vehicle per section)",
                     on_start_drive_bench, nullptr);
 
     if (!g_vh_ok)
@@ -605,4 +803,5 @@ kerosene_addon_shutdown(void) {
     stop_presentmon();
     g_running = false;
     g_locations.clear();
+    g_sections.clear();
 }
