@@ -275,9 +275,6 @@ static bool start_presentmon(const char* csv_path) {
     Sleep(1500);
     DWORD exitCode = 0;
     if (GetExitCodeProcess(g_pm_process, &exitCode) && exitCode != STILL_ACTIVE) {
-        char msg[256];
-        snprintf(msg, sizeof(msg), "PresentMon exited immediately (code %lu) — CSV won't be recorded", exitCode);
-        if (g_api) g_api->notify(g_ctx, msg);
         CloseHandle(g_pm_process);
         g_pm_process = nullptr;
         return false;
