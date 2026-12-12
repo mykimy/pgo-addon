@@ -7,10 +7,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <cmath>
 #include <vector>
 #include <string>
-#include <algorithm>
 
 #include "kerosene_addon.h"
 
@@ -85,60 +83,6 @@ static void set_entity_coords(Entity ped, Vector3 pos) {
     push_int(0); push_int(0); push_int(0); push_int(0);
     push_float(0.0f);
     g_nativeCall();
-}
-
-// ── Frametime measurement ───────────────────────────────────────────────────
-
-static LARGE_INTEGER g_qpc_freq;
-
-static double qpc_ms() {
-    LARGE_INTEGER now;
-    QueryPerformanceCounter(&now);
-    return static_cast<double>(now.QuadPart) * 1000.0 / static_cast<double>(g_qpc_freq.QuadPart);
-}
-
-struct BenchStats {
-    char name[64];
-    size_t samples;
-    double min_ms, max_ms, avg_ms;
-    double p1_ms, p5_ms, p50_ms, p95_ms, p99_ms;
-    double stdev_ms;
-};
-
-static BenchStats compute_stats(const char* name, std::vector<double>& frames) {
-    BenchStats s = {};
-    strncpy(s.name, name, sizeof(s.name) - 1);
-    s.samples = frames.size();
-    if (frames.empty()) return s;
-
-    std::sort(frames.begin(), frames.end());
-    size_t n = frames.size();
-
-    s.min_ms = frames.front();
-    s.max_ms = frames.back();
-
-    double sum = 0;
-    for (auto v : frames) sum += v;
-    s.avg_ms = sum / n;
-
-    double var = 0;
-    for (auto v : frames) var += (v - s.avg_ms) * (v - s.avg_ms);
-    s.stdev_ms = sqrt(var / n);
-
-    auto pct = [&](double p) -> double {
-        double idx = p * (n - 1);
-        size_t lo = static_cast<size_t>(idx);
-        double frac = idx - lo;
-        if (lo + 1 >= n) return frames.back();
-        return frames[lo] * (1.0 - frac) + frames[lo + 1] * frac;
-    };
-    s.p1_ms  = pct(0.01);
-    s.p5_ms  = pct(0.05);
-    s.p50_ms = pct(0.50);
-    s.p95_ms = pct(0.95);
-    s.p99_ms = pct(0.99);
-
-    return s;
 }
 
 // ── PresentMon sidecar ──────────────────────────────────────────────────────
@@ -268,19 +212,6 @@ static std::string make_csv_path(const char* prefix) {
     return std::string(buf);
 }
 
-static void write_bench_csv(const std::vector<BenchStats>& results, const char* path) {
-    FILE* f = fopen(path, "w");
-    if (!f) return;
-    fprintf(f, "location,samples,min_ms,avg_ms,p1_ms,p5_ms,p50_ms,p95_ms,p99_ms,max_ms,stdev_ms\n");
-    for (auto& r : results) {
-        fprintf(f, "%s,%zu,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f\n",
-                r.name, r.samples,
-                r.min_ms, r.avg_ms, r.p1_ms, r.p5_ms, r.p50_ms,
-                r.p95_ms, r.p99_ms, r.max_ms, r.stdev_ms);
-    }
-    fclose(f);
-}
-
 // ── Callbacks ───────────────────────────────────────────────────────────────
 
 static void on_save_location(void*) {
@@ -351,11 +282,16 @@ static void on_start_pgo(void*) {
     }
 }
 
-// ── Bench run (teleport + frametime measurement + CSV) ──────────────────────
+// ── Bench run (teleport + PresentMon capture) ──────────────────────────────
 
 static void bench_run_job(void*) {
     if (g_locations.empty()) {
         g_api->notify(g_ctx, "No locations saved");
+        g_running = false;
+        return;
+    }
+    if (!g_pm_exe[0]) {
+        g_api->notify(g_ctx, "PresentMon not found — place PresentMon.exe next to PGOProfiler.asi");
         g_running = false;
         return;
     }
@@ -364,16 +300,12 @@ static void bench_run_job(void*) {
 
     char msg[512];
     size_t total = g_locations.size();
-    std::vector<BenchStats> results;
 
-    // start PresentMon
-    std::string pm_csv = make_csv_path("presentmon");
-    bool pm_ok = start_presentmon(pm_csv.c_str());
-    if (pm_ok) {
-        snprintf(msg, sizeof(msg), "PresentMon started: %s", pm_csv.c_str());
-        g_api->log(g_ctx, KEROSENE_LOG_INFO, msg);
-    } else {
-        g_api->log(g_ctx, KEROSENE_LOG_WARNING, "PresentMon not found — QPC fallback only");
+    std::string pm_csv = make_csv_path("bench");
+    if (!start_presentmon(pm_csv.c_str())) {
+        g_api->notify(g_ctx, "Failed to start PresentMon");
+        g_running = false;
+        return;
     }
 
     snprintf(msg, sizeof(msg), "Bench starting: %zu locations, %ds settle, %ds sample, tag=%s",
@@ -391,59 +323,16 @@ static void bench_run_job(void*) {
 
         g_scriptWait(static_cast<DWORD>(g_settle * 1000));
 
-        snprintf(msg, sizeof(msg), "[%zu/%zu] %s — sampling %ds...", i + 1, total, loc.name, g_duration);
+        snprintf(msg, sizeof(msg), "[%zu/%zu] %s — recording %ds...", i + 1, total, loc.name, g_duration);
         g_api->notify(g_ctx, msg);
 
-        // QPC frametime sampling (supplementary to PresentMon)
-        std::vector<double> frames;
-        frames.reserve(g_duration * 60);
-
-        double deadline = qpc_ms() + g_duration * 1000.0;
-        double t0 = qpc_ms();
-        while (true) {
-            g_scriptWait(0);
-            double t1 = qpc_ms();
-            double ft = t1 - t0;
-            if (ft > 0.1 && ft < 500.0)
-                frames.push_back(ft);
-            t0 = t1;
-            if (t1 >= deadline) break;
-        }
-
-        BenchStats stats = compute_stats(loc.name, frames);
-        results.push_back(stats);
-
-        snprintf(msg, sizeof(msg), "[%zu/%zu] %s: avg=%.1fms p95=%.1fms p99=%.1fms (%zu frames)",
-                 i + 1, total, loc.name, stats.avg_ms, stats.p95_ms, stats.p99_ms, stats.samples);
-        g_api->notify(g_ctx, msg);
-        g_api->log(g_ctx, KEROSENE_LOG_INFO, msg);
+        g_scriptWait(static_cast<DWORD>(g_duration * 1000));
     }
 
-    // stop PresentMon
     stop_presentmon();
 
-    // summary
-    if (!results.empty()) {
-        double sum = 0, worst_p99 = 0;
-        for (auto& r : results) {
-            sum += r.avg_ms;
-            if (r.p99_ms > worst_p99) worst_p99 = r.p99_ms;
-        }
-        snprintf(msg, sizeof(msg), "Bench done: avg=%.1fms worst_p99=%.1fms (%zu spots)",
-                 sum / results.size(), worst_p99, results.size());
-        g_api->notify(g_ctx, msg);
-        g_api->log(g_ctx, KEROSENE_LOG_INFO, msg);
-    }
-
-    // write QPC CSV
-    std::string qpc_csv = make_csv_path("bench_qpc");
-    write_bench_csv(results, qpc_csv.c_str());
-
-    if (pm_ok) {
-        snprintf(msg, sizeof(msg), "PresentMon CSV: %s", pm_csv.c_str());
-        g_api->notify(g_ctx, msg);
-    }
-    snprintf(msg, sizeof(msg), "QPC CSV: %s", qpc_csv.c_str());
+    snprintf(msg, sizeof(msg), "Bench done: %zu spots, CSV: %s", total, pm_csv.c_str());
+    g_api->notify(g_ctx, msg);
     g_api->log(g_ctx, KEROSENE_LOG_INFO, msg);
 
     g_running = false;
@@ -490,8 +379,6 @@ extern "C" KEROSENE_EXPORT int32_t KEROSENE_CALL
 kerosene_addon_init(const KeroseneApiV1* api) {
     if (api->abi_major != KEROSENE_ADDON_ABI_MAJOR)
         return KEROSENE_UNSUPPORTED_ABI;
-
-    QueryPerformanceFrequency(&g_qpc_freq);
 
     g_api   = api;
     g_ctx   = api->context;
