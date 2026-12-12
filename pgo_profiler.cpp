@@ -397,6 +397,7 @@ static int32_t              g_settle    = 5;
 static int32_t              g_drive_speed = 150;
 static int32_t              g_arrive_radius = 20;
 static bool                 g_running   = false;
+static bool                 g_stop_req  = false;
 static bool                 g_vh_ok     = false;
 static char                 g_bench_tag[128] = "default";
 static char                 g_data_dir[512] = {};
@@ -725,7 +726,7 @@ static void drive_bench_job(void*) {
 
     Entity spawned_vehicle = {};
 
-    for (size_t i = 0; i < total; i++) {
+    for (size_t i = 0; i < total && !g_stop_req; i++) {
         auto& sec = g_sections[i];
 
         // set weather & time
@@ -785,7 +786,7 @@ static void drive_bench_job(void*) {
 
         int timeout_ms = 300 * 1000;
         int elapsed = 0;
-        while (elapsed < timeout_ms) {
+        while (elapsed < timeout_ms && !g_stop_req) {
             g_scriptWait(1000);
             elapsed += 1000;
             Vector3 pos = get_entity_coords(ped);
@@ -807,15 +808,22 @@ static void drive_bench_job(void*) {
         set_entity_as_no_longer_needed(spawned_vehicle);
 
     stop_presentmon();
-    snprintf(msg, sizeof(msg), "Drive bench done: %zu sections, CSV: %s", total, pm_csv.c_str());
+    snprintf(msg, sizeof(msg), g_stop_req ? "Drive bench stopped — CSV: %s" : "Drive bench done — CSV: %s", pm_csv.c_str());
     g_api->notify(g_ctx, msg);
     g_running = false;
+}
+
+static void on_stop_run(void*) {
+    if (!g_running) { g_api->notify(g_ctx, "Nothing running"); return; }
+    g_stop_req = true;
+    g_api->notify(g_ctx, "Stopping...");
 }
 
 static void on_start_drive_bench(void*) {
     if (!g_vh_ok) { g_api->notify(g_ctx, "ViceHook not available"); return; }
     if (g_running) { g_api->notify(g_ctx, "Run already in progress"); return; }
     g_running = true;
+    g_stop_req = false;
     if (g_api->post_job(g_ctx, "Drive bench", drive_bench_job, nullptr) != KEROSENE_OK) {
         g_api->notify(g_ctx, "Failed to start job");
         g_running = false;
@@ -847,7 +855,7 @@ static void pgo_run_job(void*) {
     char msg[128];
     size_t total = g_kero_locs.size();
     g_api->notify(g_ctx, "PGO run starting...");
-    for (size_t i = 0; i < total; i++) {
+    for (size_t i = 0; i < total && !g_stop_req; i++) {
         auto& loc = g_kero_locs[i];
         Vector3 target = { loc.x, loc.y, loc.z, 0 };
         set_entity_coords(ped, target);
@@ -855,7 +863,7 @@ static void pgo_run_job(void*) {
         g_api->notify(g_ctx, msg);
         g_scriptWait(static_cast<DWORD>(g_duration * 1000));
     }
-    g_api->notify(g_ctx, "PGO run complete!");
+    g_api->notify(g_ctx, g_stop_req ? "PGO run stopped" : "PGO run complete!");
     g_running = false;
 }
 
@@ -863,6 +871,7 @@ static void on_start_pgo(void*) {
     if (!g_vh_ok) { g_api->notify(g_ctx, "ViceHook not available"); return; }
     if (g_running) { g_api->notify(g_ctx, "Run already in progress"); return; }
     g_running = true;
+    g_stop_req = false;
     if (g_api->post_job(g_ctx, "PGO profiling run", pgo_run_job, nullptr) != KEROSENE_OK) {
         g_api->notify(g_ctx, "Failed to start job");
         g_running = false;
@@ -893,19 +902,20 @@ static void bench_run_job(void*) {
         g_running = false;
         return;
     }
-    for (size_t i = 0; i < total; i++) {
+    for (size_t i = 0; i < total && !g_stop_req; i++) {
         auto& loc = g_kero_locs[i];
         Vector3 target = { loc.x, loc.y, loc.z, 0 };
         set_entity_coords(ped, target);
         snprintf(msg, sizeof(msg), "[%zu/%zu] %s — settling %ds...", i + 1, total, loc.name.c_str(), g_settle);
         g_api->notify(g_ctx, msg);
         g_scriptWait(static_cast<DWORD>(g_settle * 1000));
+        if (g_stop_req) break;
         snprintf(msg, sizeof(msg), "[%zu/%zu] %s — recording %ds...", i + 1, total, loc.name.c_str(), g_duration);
         g_api->notify(g_ctx, msg);
         g_scriptWait(static_cast<DWORD>(g_duration * 1000));
     }
     stop_presentmon();
-    snprintf(msg, sizeof(msg), "Bench done: %zu spots, CSV: %s", total, pm_csv.c_str());
+    snprintf(msg, sizeof(msg), g_stop_req ? "Bench stopped — CSV: %s" : "Bench done — CSV: %s", pm_csv.c_str());
     g_api->notify(g_ctx, msg);
     g_running = false;
 }
@@ -914,6 +924,7 @@ static void on_start_bench(void*) {
     if (!g_vh_ok) { g_api->notify(g_ctx, "ViceHook not available"); return; }
     if (g_running) { g_api->notify(g_ctx, "Run already in progress"); return; }
     g_running = true;
+    g_stop_req = false;
     if (g_api->post_job(g_ctx, "Bench run", bench_run_job, nullptr) != KEROSENE_OK) {
         g_api->notify(g_ctx, "Failed to start job");
         g_running = false;
@@ -1063,6 +1074,9 @@ kerosene_addon_init(const KeroseneApiV1* api) {
     api->add_action(g_ctx, menu, "Start Drive Bench",
                     "Spawn vehicle, drive sections (weather+time per section)",
                     on_start_drive_bench, nullptr);
+    api->add_action(g_ctx, menu, "Stop",
+                    "Stop the current PGO / Bench / Drive run",
+                    on_stop_run, nullptr);
 
     // ── Log status ──
     char log_msg[512];
