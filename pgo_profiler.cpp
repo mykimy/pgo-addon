@@ -14,6 +14,16 @@
 
 #include "kerosene_addon.h"
 
+// ── DLL module handle (for locating files next to .asi) ─────────────────────
+
+static HMODULE g_dll_module = nullptr;
+
+BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH)
+        g_dll_module = hModule;
+    return TRUE;
+}
+
 // ── ViceHook runtime resolution ─────────────────────────────────────────────
 
 typedef void(__cdecl* NativeInit_t)(uint64_t);
@@ -138,18 +148,36 @@ static char   g_pm_exe[512] = {};
 static char   g_pm_csv[512] = {};
 
 static bool find_presentmon() {
-    // prefer DLSS4 variant, then standard 2.x, then 1.x
-    static const char* candidates[] = {
+    // 1. next to the .asi (bundled)
+    if (g_dll_module) {
+        char dir[512];
+        DWORD len = GetModuleFileNameA(g_dll_module, dir, sizeof(dir));
+        if (len > 0) {
+            char* slash = strrchr(dir, '\\');
+            if (slash) {
+                slash[1] = '\0';
+                char bundled[512];
+                snprintf(bundled, sizeof(bundled), "%sPresentMon.exe", dir);
+                if (GetFileAttributesA(bundled) != INVALID_FILE_ATTRIBUTES) {
+                    strncpy(g_pm_exe, bundled, sizeof(g_pm_exe) - 1);
+                    return true;
+                }
+            }
+        }
+    }
+
+    // 2. fallback: RTSS bundled PresentMon
+    static const char* fallbacks[] = {
         "C:\\Program Files (x86)\\RivaTuner Statistics Server\\Plugins\\Client\\PresentMonDataProvider\\PresentMon-2.3.1-x64-DLSS4.exe",
         "C:\\Program Files (x86)\\RivaTuner Statistics Server\\Plugins\\Client\\PresentMonDataProvider\\PresentMon-2.3.1-x64.exe",
-        "C:\\Program Files (x86)\\RivaTuner Statistics Server\\Plugins\\Client\\PresentMonDataProvider\\PresentMon-1.10.0-x64.exe",
     };
-    for (auto path : candidates) {
+    for (auto path : fallbacks) {
         if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
             strncpy(g_pm_exe, path, sizeof(g_pm_exe) - 1);
             return true;
         }
     }
+
     g_pm_exe[0] = '\0';
     return false;
 }
