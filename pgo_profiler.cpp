@@ -470,6 +470,8 @@ static std::string make_csv_path(const char* prefix) {
 static void teleport_to(float x, float y, float z) {
     Entity ped = player_ped_id();
     if (ped.a == 0 && ped.b == 0) return;
+    // z=0 in Kerosene data means "find the ground"; teleport high and let gravity land
+    if (z < 1.0f) z = 300.0f;
     Vector3 pos = { x, y, z, 0 };
     set_entity_coords(ped, pos);
 }
@@ -593,9 +595,14 @@ static void build_location_menus() {
 
         for (auto& cat : cats) {
             g_api->add_header(g_ctx, rmenu, cat.c_str());
+            std::vector<std::string> seen;
             for (size_t i = 0; i < g_kero_locs.size(); i++) {
                 auto& loc = g_kero_locs[i];
                 if (loc.region != regions[ri] || loc.category != cat) continue;
+                bool dup = false;
+                for (auto& s : seen) if (s == loc.name) { dup = true; break; }
+                if (dup) continue;
+                seen.push_back(loc.name);
                 char desc[128];
                 snprintf(desc, sizeof(desc), "%.0f, %.0f, %.0f", loc.x, loc.y, loc.z);
                 g_api->add_action(g_ctx, rmenu, loc.name.c_str(), desc,
@@ -625,9 +632,14 @@ static void build_location_menus() {
 
         for (auto& cat : cats) {
             g_api->add_header(g_ctx, rmenu, cat.c_str());
+            std::vector<std::string> seen;
             for (size_t i = 0; i < g_kero_locs.size(); i++) {
                 auto& loc = g_kero_locs[i];
                 if (loc.region != regions[ri] || loc.category != cat) continue;
+                bool dup = false;
+                for (auto& s : seen) if (s == loc.name) { dup = true; break; }
+                if (dup) continue;
+                seen.push_back(loc.name);
                 char desc[128];
                 snprintf(desc, sizeof(desc), "%.0f, %.0f, %.0f", loc.x, loc.y, loc.z);
                 g_api->add_action(g_ctx, rmenu, loc.name.c_str(), desc,
@@ -763,8 +775,9 @@ static void drive_bench_job(void*) {
             set_weather_type(WEATHER_PRESETS[sec.weather_idx]);
         set_clock_time(sec.hour, 0, 0);
 
-        // teleport to start
-        Vector3 start = { sec.start_x, sec.start_y, sec.start_z, 0 };
+        // teleport to start (z=0 means "find ground" in Kerosene data)
+        float sz = (sec.start_z < 1.0f) ? 300.0f : sec.start_z;
+        Vector3 start = { sec.start_x, sec.start_y, sz, 0 };
         set_entity_coords(ped, start);
 
         snprintf(msg, sizeof(msg), "[%zu/%zu] %s->%s | %s %dh — spawning %s...",
@@ -772,7 +785,8 @@ static void drive_bench_job(void*) {
                  WEATHER_PRESETS[sec.weather_idx], sec.hour, sec.vehicle);
         g_api->notify(g_ctx, msg);
 
-        g_scriptWait(1000);
+        // wait for terrain to stream in at the teleport destination
+        g_scriptWait(3000);
 
         // clean up previous spawned vehicle
         if (spawned_vehicle.a != 0 || spawned_vehicle.b != 0)
@@ -781,7 +795,8 @@ static void drive_bench_job(void*) {
         // spawn the section's vehicle and put the player in it
         Entity vehicle = {};
         if (g_spawnVehicle && sec.vehicle[0] != '\0') {
-            vehicle = spawn_vehicle_at(sec.vehicle, sec.start_x, sec.start_y, sec.start_z + 1.0f, 0.0f);
+            float spz = (sec.start_z < 1.0f) ? 300.0f : (sec.start_z + 1.0f);
+            vehicle = spawn_vehicle_at(sec.vehicle, sec.start_x, sec.start_y, spz, 0.0f);
             if (vehicle.a != 0 || vehicle.b != 0) {
                 g_scriptWait(500);
                 set_ped_into_vehicle(ped, vehicle, -1);
@@ -805,8 +820,9 @@ static void drive_bench_job(void*) {
             continue;
         }
 
-        Vector3 target = { sec.end_x, sec.end_y, sec.end_z, 0 };
-        task_vehicle_drive_to_coord(ped, vehicle, sec.end_x, sec.end_y, sec.end_z, speed);
+        float ez = (sec.end_z < 1.0f) ? 50.0f : sec.end_z;
+        Vector3 target = { sec.end_x, sec.end_y, ez, 0 };
+        task_vehicle_drive_to_coord(ped, vehicle, sec.end_x, sec.end_y, ez, speed);
 
         snprintf(msg, sizeof(msg), "[%zu/%zu] Driving to %s...", i + 1, total, sec.end_name);
         g_api->notify(g_ctx, msg);
