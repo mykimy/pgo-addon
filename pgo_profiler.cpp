@@ -848,13 +848,14 @@ kerosene_addon_init(const KeroseneApiV1* api) {
                               loc.region, nullptr, LOC_CATEGORIES[loc.category_idx]);
     }
 
-    // create location picker sub-menus
+    // main page MUST be the first menu_create (it becomes the addon entry)
+    KeroMenu menu = api->menu_create(g_ctx, "PGO & Bench");
+    if (!menu) return KEROSENE_ERROR;
+
+    // sub-menus for location picker (created after main page)
     g_start_menu = api->menu_create(g_ctx, "Set Start");
     g_end_menu   = api->menu_create(g_ctx, "Set End");
     rebuild_location_menus();
-
-    KeroMenu menu = api->menu_create(g_ctx, "PGO & Bench");
-    if (!menu) return KEROSENE_ERROR;
 
     // ── Locations ──
     api->add_header(g_ctx, menu, "Locations");
