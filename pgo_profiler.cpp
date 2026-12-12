@@ -290,7 +290,6 @@ static bool start_presentmon(const char* csv_path) {
 static void stop_presentmon() {
     if (!g_pm_process) return;
     TerminateProcess(g_pm_process, 0);
-    WaitForSingleObject(g_pm_process, 3000);
     CloseHandle(g_pm_process);
     g_pm_process = nullptr;
 }
