@@ -182,6 +182,18 @@ static void task_vehicle_drive_to_coord(Entity ped, Entity vehicle, float x, flo
     g_nativeCall();
 }
 
+static bool get_ground_z(float x, float y, float z_check, float* out_z) {
+    g_nativeInit(0x9CE61954D5D63565ull); // GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD
+    push_float(x);
+    push_float(y);
+    push_float(z_check);
+    g_nativePush64(reinterpret_cast<uint64_t>(out_z));
+    Vector3 normal = {};
+    g_nativePush64(reinterpret_cast<uint64_t>(&normal));
+    uint64_t* r = g_nativeCall();
+    return r && (*r != 0);
+}
+
 static float distance_3d(Vector3 a, Vector3 b) {
     float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
     return sqrtf(dx*dx + dy*dy + dz*dz);
@@ -471,16 +483,18 @@ static void teleport_to(float x, float y, float z) {
     Entity ped = player_ped_id();
     if (ped.a == 0 && ped.b == 0) return;
     if (z < 1.0f) {
-        // z=0 in Kerosene data = "find ground"; two-step: stream terrain, then drop near ground
-        Vector3 high = { x, y, 200.0f, 0 };
+        // z=0 = "find ground": teleport high to stream terrain, then resolve ground Z
+        Vector3 high = { x, y, 800.0f, 0 };
         set_entity_coords(ped, high);
         if (g_scriptWait) g_scriptWait(2000);
-        Vector3 low = { x, y, 5.0f, 0 };
-        set_entity_coords(ped, low);
-    } else {
-        Vector3 pos = { x, y, z, 0 };
-        set_entity_coords(ped, pos);
+        float ground_z = 0;
+        if (get_ground_z(x, y, 800.0f, &ground_z) && ground_z > -50.0f)
+            z = ground_z + 1.0f;
+        else
+            z = 5.0f;
     }
+    Vector3 pos = { x, y, z, 0 };
+    set_entity_coords(ped, pos);
 }
 
 // ── Vehicle spawn helper ────────────────────────────────────────────────────
@@ -782,17 +796,20 @@ static void drive_bench_job(void*) {
             set_weather_type(WEATHER_PRESETS[sec.weather_idx]);
         set_clock_time(sec.hour, 0, 0);
 
-        // teleport to start — two-step when z=0: stream terrain then drop near ground
-        if (sec.start_z < 1.0f) {
-            Vector3 high = { sec.start_x, sec.start_y, 200.0f, 0 };
+        // teleport to start — resolve ground Z when z=0
+        float start_z = sec.start_z;
+        if (start_z < 1.0f) {
+            Vector3 high = { sec.start_x, sec.start_y, 800.0f, 0 };
             set_entity_coords(ped, high);
             g_scriptWait(2000);
-            Vector3 low = { sec.start_x, sec.start_y, 5.0f, 0 };
-            set_entity_coords(ped, low);
-        } else {
-            Vector3 start = { sec.start_x, sec.start_y, sec.start_z, 0 };
-            set_entity_coords(ped, start);
+            float ground_z = 0;
+            if (get_ground_z(sec.start_x, sec.start_y, 800.0f, &ground_z) && ground_z > -50.0f)
+                start_z = ground_z + 1.0f;
+            else
+                start_z = 5.0f;
         }
+        Vector3 start_pos = { sec.start_x, sec.start_y, start_z, 0 };
+        set_entity_coords(ped, start_pos);
 
         snprintf(msg, sizeof(msg), "[%zu/%zu] %s->%s | %s %dh — spawning %s...",
                  i + 1, total, sec.start_name, sec.end_name,
@@ -808,8 +825,7 @@ static void drive_bench_job(void*) {
         // spawn the section's vehicle and put the player in it
         Entity vehicle = {};
         if (g_spawnVehicle && sec.vehicle[0] != '\0') {
-            float spz = (sec.start_z < 1.0f) ? 5.0f : (sec.start_z + 1.0f);
-            vehicle = spawn_vehicle_at(sec.vehicle, sec.start_x, sec.start_y, spz, 0.0f);
+            vehicle = spawn_vehicle_at(sec.vehicle, sec.start_x, sec.start_y, start_z, 0.0f);
             if (vehicle.a != 0 || vehicle.b != 0) {
                 g_scriptWait(500);
                 set_ped_into_vehicle(ped, vehicle, -1);
@@ -833,7 +849,14 @@ static void drive_bench_job(void*) {
             continue;
         }
 
-        float ez = (sec.end_z < 1.0f) ? 5.0f : sec.end_z;
+        float ez = sec.end_z;
+        if (ez < 1.0f) {
+            float gnd = 0;
+            if (get_ground_z(sec.end_x, sec.end_y, 800.0f, &gnd) && gnd > -50.0f)
+                ez = gnd + 1.0f;
+            else
+                ez = 5.0f;
+        }
         Vector3 target = { sec.end_x, sec.end_y, ez, 0 };
         task_vehicle_drive_to_coord(ped, vehicle, sec.end_x, sec.end_y, ez, speed);
 
