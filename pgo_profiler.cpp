@@ -177,7 +177,7 @@ static void task_vehicle_drive_to_coord(Entity ped, Entity vehicle, float x, flo
     push_float(speed);
     push_int(0);
     push_int(0);
-    push_int(786603);
+    push_int(2883621);
     push_float(10.0f);
     push_float(-1.0f);
     g_nativeCall();
