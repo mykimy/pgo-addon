@@ -1,5 +1,5 @@
-// PGO Profiler & Bench — Kerosene addon v6
-// Reads Kerosene's locations.txt + vehicles.txt for the Set Start / Set End / Vehicle pickers.
+// PGO Profiler & Bench — Kerosene addon v7
+// Locations menu teleports to the area; Save Start / Save End capture exact player position.
 // Drive bench: teleport → spawn vehicle → AI drive → next section.
 // ViceHook natives + spawnVehicle resolved at runtime via GetProcAddress.
 
@@ -180,18 +180,6 @@ static void task_vehicle_drive_to_coord(Entity ped, Entity vehicle, float x, flo
     push_float(5.0f);
     push_float(-1.0f);
     g_nativeCall();
-}
-
-static bool get_ground_z(float x, float y, float z_check, float* out_z) {
-    g_nativeInit(0x9CE61954D5D63565ull); // GET_GROUND_Z_AND_NORMAL_FOR_3D_COORD
-    push_float(x);
-    push_float(y);
-    push_float(z_check);
-    g_nativePush64(reinterpret_cast<uint64_t>(out_z));
-    Vector3 normal = {};
-    g_nativePush64(reinterpret_cast<uint64_t>(&normal));
-    uint64_t* r = g_nativeCall();
-    return r && (*r != 0);
 }
 
 static float distance_3d(Vector3 a, Vector3 b) {
@@ -425,11 +413,10 @@ static KeroItem g_wth_item   = 0;
 static KeroItem g_veh_item   = 0;
 
 // sub-menus
-static KeroMenu g_start_menu       = 0;
-static KeroMenu g_end_menu         = 0;
+static KeroMenu g_loc_menu         = 0;
 static KeroMenu g_vehicle_menu     = 0;
-static std::vector<KeroMenu> g_start_region_menus;
-static std::vector<KeroMenu> g_end_region_menus;
+static std::vector<KeroMenu> g_loc_region_menus;
+static char    g_selected_loc_name[64] = "";
 
 // section navigation
 static int32_t g_sec_nav_idx = 0;
@@ -498,35 +485,53 @@ static Entity spawn_vehicle_at(const char* model_name, float x, float y, float z
     return out;
 }
 
-// ── Location picker callbacks ───────────────────────────────────────────────
+// ── Location picker + Save Start/End callbacks ─────────────────────────────
 
-static void on_pick_start_loc(void* user) {
+static void on_pick_location(void* user) {
     size_t idx = (size_t)(uintptr_t)user;
     if (idx >= g_kero_locs.size()) return;
     auto& loc = g_kero_locs[idx];
 
     teleport_to(loc.x, loc.y, loc.z);
-
-    memset(&g_pending, 0, sizeof(g_pending));
-    strncpy(g_pending.start_name, loc.name.c_str(), sizeof(g_pending.start_name) - 1);
-    g_pending.start_x = loc.x; g_pending.start_y = loc.y; g_pending.start_z = loc.z;
-    g_has_start = true;
+    strncpy(g_selected_loc_name, loc.name.c_str(), sizeof(g_selected_loc_name) - 1);
+    g_selected_loc_name[sizeof(g_selected_loc_name) - 1] = '\0';
 
     char msg[256];
-    snprintf(msg, sizeof(msg), "Start: %s — now pick an end", loc.name.c_str());
+    snprintf(msg, sizeof(msg), "%s — position yourself, then Save Start or Save End", loc.name.c_str());
     g_api->notify(g_ctx, msg);
 }
 
-static void on_pick_end_loc(void* user) {
-    size_t idx = (size_t)(uintptr_t)user;
-    if (idx >= g_kero_locs.size()) return;
-    if (!g_has_start) { g_api->notify(g_ctx, "Pick a start location first!"); return; }
-    auto& loc = g_kero_locs[idx];
+static void on_save_start(void*) {
+    if (!g_vh_ok) { g_api->notify(g_ctx, "ViceHook not available"); return; }
+    Entity ped = player_ped_id();
+    if (ped.a == 0 && ped.b == 0) return;
+    Vector3 pos = get_entity_coords(ped);
 
-    teleport_to(loc.x, loc.y, loc.z);
+    memset(&g_pending, 0, sizeof(g_pending));
+    const char* name = g_selected_loc_name[0] ? g_selected_loc_name : "Custom";
+    strncpy(g_pending.start_name, name, sizeof(g_pending.start_name) - 1);
+    g_pending.start_x = pos.x;
+    g_pending.start_y = pos.y;
+    g_pending.start_z = pos.z;
+    g_has_start = true;
 
-    strncpy(g_pending.end_name, loc.name.c_str(), sizeof(g_pending.end_name) - 1);
-    g_pending.end_x = loc.x; g_pending.end_y = loc.y; g_pending.end_z = loc.z;
+    char msg[256];
+    snprintf(msg, sizeof(msg), "Start saved: %s (%.1f, %.1f, %.1f)", name, pos.x, pos.y, pos.z);
+    g_api->notify(g_ctx, msg);
+}
+
+static void on_save_end(void*) {
+    if (!g_vh_ok) { g_api->notify(g_ctx, "ViceHook not available"); return; }
+    if (!g_has_start) { g_api->notify(g_ctx, "Save a start first!"); return; }
+    Entity ped = player_ped_id();
+    if (ped.a == 0 && ped.b == 0) return;
+    Vector3 pos = get_entity_coords(ped);
+
+    const char* name = g_selected_loc_name[0] ? g_selected_loc_name : "Custom";
+    strncpy(g_pending.end_name, name, sizeof(g_pending.end_name) - 1);
+    g_pending.end_x = pos.x;
+    g_pending.end_y = pos.y;
+    g_pending.end_z = pos.z;
     g_pending.weather_idx = g_sec_weather;
     g_pending.hour = g_sec_hour;
     strncpy(g_pending.vehicle, g_sec_vehicle, sizeof(g_pending.vehicle) - 1);
@@ -539,24 +544,6 @@ static void on_pick_end_loc(void* user) {
              g_sections.size(), g_pending.start_name, g_pending.end_name,
              WEATHER_PRESETS[g_pending.weather_idx], g_pending.hour, g_pending.vehicle);
     g_api->notify(g_ctx, msg);
-}
-
-static void on_pick_nearest_end(void*) {
-    if (!g_has_start) { g_api->notify(g_ctx, "Pick a start location first!"); return; }
-    if (!g_vh_ok) { g_api->notify(g_ctx, "ViceHook not available"); return; }
-    if (g_kero_locs.empty()) { g_api->notify(g_ctx, "No locations loaded"); return; }
-
-    Entity ped = player_ped_id();
-    Vector3 pos = get_entity_coords(ped);
-
-    float best_dist = 999999.0f;
-    size_t best_idx = 0;
-    for (size_t i = 0; i < g_kero_locs.size(); i++) {
-        Vector3 lp = { g_kero_locs[i].x, g_kero_locs[i].y, g_kero_locs[i].z, 0 };
-        float d = distance_3d(pos, lp);
-        if (d < best_dist) { best_dist = d; best_idx = i; }
-    }
-    on_pick_end_loc((void*)(uintptr_t)best_idx);
 }
 
 // ── Vehicle picker callback ─────────────────────────────────────────────────
@@ -579,9 +566,8 @@ static void on_pick_vehicle(void* user) {
 // ── Build location sub-menus ────────────────────────────────────────────────
 
 static void build_location_menus() {
-    if (!g_api) return;
+    if (!g_api || !g_loc_menu) return;
 
-    // collect unique regions
     std::vector<std::string> regions;
     for (auto& loc : g_kero_locs) {
         bool found = false;
@@ -589,49 +575,10 @@ static void build_location_menus() {
         if (!found) regions.push_back(loc.region);
     }
 
-    // Set Start: region sub-menus
     for (size_t ri = 0; ri < regions.size(); ri++) {
         KeroMenu rmenu = g_api->menu_create(g_ctx, regions[ri].c_str());
-        g_start_region_menus.push_back(rmenu);
-        g_api->add_link(g_ctx, g_start_menu, regions[ri].c_str(), "Browse locations", rmenu);
-
-        // collect unique categories in this region
-        std::vector<std::string> cats;
-        for (auto& loc : g_kero_locs) {
-            if (loc.region != regions[ri]) continue;
-            bool found = false;
-            for (auto& c : cats) if (c == loc.category) { found = true; break; }
-            if (!found) cats.push_back(loc.category);
-        }
-
-        for (auto& cat : cats) {
-            g_api->add_header(g_ctx, rmenu, cat.c_str());
-            std::vector<std::string> seen;
-            for (size_t i = 0; i < g_kero_locs.size(); i++) {
-                auto& loc = g_kero_locs[i];
-                if (loc.region != regions[ri] || loc.category != cat) continue;
-                bool dup = false;
-                for (auto& s : seen) if (s == loc.name) { dup = true; break; }
-                if (dup) continue;
-                seen.push_back(loc.name);
-                char desc[128];
-                snprintf(desc, sizeof(desc), "%.0f, %.0f, %.0f", loc.x, loc.y, loc.z);
-                g_api->add_action(g_ctx, rmenu, loc.name.c_str(), desc,
-                                  on_pick_start_loc, (void*)(uintptr_t)i);
-            }
-        }
-    }
-
-    // Set End: Nearest at top + region sub-menus
-    g_api->add_action(g_ctx, g_end_menu, ">> Nearest location <<",
-                      "Closest location to your current position",
-                      on_pick_nearest_end, nullptr);
-    g_api->add_header(g_ctx, g_end_menu, "");
-
-    for (size_t ri = 0; ri < regions.size(); ri++) {
-        KeroMenu rmenu = g_api->menu_create(g_ctx, regions[ri].c_str());
-        g_end_region_menus.push_back(rmenu);
-        g_api->add_link(g_ctx, g_end_menu, regions[ri].c_str(), "Browse locations", rmenu);
+        g_loc_region_menus.push_back(rmenu);
+        g_api->add_link(g_ctx, g_loc_menu, regions[ri].c_str(), "Browse locations", rmenu);
 
         std::vector<std::string> cats;
         for (auto& loc : g_kero_locs) {
@@ -652,9 +599,9 @@ static void build_location_menus() {
                 if (dup) continue;
                 seen.push_back(loc.name);
                 char desc[128];
-                snprintf(desc, sizeof(desc), "%.0f, %.0f, %.0f", loc.x, loc.y, loc.z);
+                snprintf(desc, sizeof(desc), "%.0f, %.0f", loc.x, loc.y);
                 g_api->add_action(g_ctx, rmenu, loc.name.c_str(), desc,
-                                  on_pick_end_loc, (void*)(uintptr_t)i);
+                                  on_pick_location, (void*)(uintptr_t)i);
             }
         }
     }
@@ -984,7 +931,7 @@ kerosene_addon_info(KeroseneAddonInfoV1* out) {
     out->flags     = 0;
     strncpy(out->id,      "io.github.mykimy.pgo-profiler", sizeof(out->id) - 1);
     strncpy(out->name,    "PGO Profiler & Bench",          sizeof(out->name) - 1);
-    strncpy(out->version, "6.0.0",                         sizeof(out->version) - 1);
+    strncpy(out->version, "7.0.0",                         sizeof(out->version) - 1);
     return KEROSENE_OK;
 }
 
@@ -1008,8 +955,7 @@ kerosene_addon_init(const KeroseneApiV1* api) {
     if (!menu) return KEROSENE_ERROR;
 
     // ── Sub-menus (created after main page) ──
-    g_start_menu   = api->menu_create(g_ctx, "Set Start");
-    g_end_menu     = api->menu_create(g_ctx, "Set End");
+    g_loc_menu     = api->menu_create(g_ctx, "Locations");
     g_vehicle_menu = api->menu_create(g_ctx, "Vehicle");
     build_location_menus();
     build_vehicle_menu();
@@ -1065,11 +1011,13 @@ kerosene_addon_init(const KeroseneApiV1* api) {
     api->add_link(g_ctx, menu, "Vehicle >>",
                   "Pick vehicle from Kerosene's vehicle list", g_vehicle_menu);
 
-    // Set Start / Set End links
-    api->add_link(g_ctx, menu, "Set Start >>",
-                  "Pick a start location (teleports you there)", g_start_menu);
-    api->add_link(g_ctx, menu, "Set End >>",
-                  "Pick an end location (or Nearest)", g_end_menu);
+    // Locations + Save Start / Save End
+    api->add_link(g_ctx, menu, "Locations >>",
+                  "Teleport to an area, then position yourself", g_loc_menu);
+    api->add_action(g_ctx, menu, "Save Start",
+                    "Save current position as section start", on_save_start, nullptr);
+    api->add_action(g_ctx, menu, "Save End",
+                    "Save current position as section end", on_save_end, nullptr);
 
     api->add_action(g_ctx, menu, "Clear Sections",
                     "Remove all saved sections", on_clear_sections, nullptr);
@@ -1135,7 +1083,7 @@ kerosene_addon_init(const KeroseneApiV1* api) {
         api->log(g_ctx, KEROSENE_LOG_WARNING, "PresentMon not found");
     }
 
-    api->log(g_ctx, KEROSENE_LOG_INFO, "PGO Profiler & Bench v6 ready");
+    api->log(g_ctx, KEROSENE_LOG_INFO, "PGO Profiler & Bench v7 ready");
     return KEROSENE_OK;
 }
 
@@ -1146,6 +1094,6 @@ kerosene_addon_shutdown(void) {
     g_kero_locs.clear();
     g_kero_vehs.clear();
     g_sections.clear();
-    g_start_region_menus.clear();
-    g_end_region_menus.clear();
+    g_loc_region_menus.clear();
+    g_selected_loc_name[0] = '\0';
 }
