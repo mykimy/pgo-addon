@@ -410,7 +410,7 @@ static void drive_bench_job(void*) {
     Entity vehicle = get_vehicle_ped_is_using(ped);
     char msg[512];
     size_t total = g_locations.size();
-    float speed = static_cast<float>(g_drive_speed) / 3.6f; // km/h → m/s
+    float speed = static_cast<float>(g_drive_speed); // raw value, game caps to vehicle max
     float radius = static_cast<float>(g_arrive_radius);
 
     std::string pm_csv = make_csv_path("drive");
