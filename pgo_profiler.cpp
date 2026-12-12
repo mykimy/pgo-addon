@@ -982,17 +982,26 @@ static void drive_bench_job(void*) {
 
         int timeout_ms = 300 * 1000;
         int elapsed = 0;
+        int frame_count = 0;
         while (elapsed < timeout_ms && !g_stop_req) {
-            apply_density_and_police(ped, density);
-            set_entity_health(ped, 99999);
-            g_scriptWait(1000);
-            elapsed += 1000;
-            Vector3 pos = get_entity_coords(ped);
-            float dist = distance_3d(pos, target);
-            if (dist < radius) {
-                snprintf(msg, sizeof(msg), "[%zu/%zu] Arrived at %s", i + 1, total, sec.end_name);
-                g_api->notify(g_ctx, msg);
-                break;
+            set_vehicle_density_this_frame(density);
+            set_ped_density_this_frame(density);
+            set_random_vehicle_density_this_frame(density);
+            set_parked_vehicle_density_this_frame(density);
+            g_scriptWait(0);
+            frame_count++;
+            if (frame_count >= 60) {
+                frame_count = 0;
+                elapsed += 1000;
+                clear_player_wanted_level(ped);
+                set_police_ignore_player(ped, true);
+                Vector3 pos = get_entity_coords(ped);
+                float dist = distance_3d(pos, target);
+                if (dist < radius) {
+                    snprintf(msg, sizeof(msg), "[%zu/%zu] Arrived at %s", i + 1, total, sec.end_name);
+                    g_api->notify(g_ctx, msg);
+                    break;
+                }
             }
         }
         if (elapsed >= timeout_ms) {
