@@ -111,7 +111,7 @@ static void task_vehicle_drive_to_coord(Entity ped, Entity vehicle, float x, flo
     push_float(speed);
     push_int(0);            // p6
     push_int(0);            // vehicleModel
-    push_int(786468);       // drivingMode: rush, ignore traffic lights
+    push_int(786603);       // drivingMode: normal (avoids vehicles & peds)
     push_float(5.0f);       // stopRange
     push_float(-1.0f);      // straightLineDistance (-1 = use roads)
     g_nativeCall();
