@@ -110,8 +110,8 @@ static void task_vehicle_drive_to_coord(Entity ped, Entity vehicle, float x, flo
     push_float(speed);
     push_int(0);        // p6
     push_int(0);        // vehicleModel
-    push_int(786603);   // drivingMode: normal driving
-    push_float(10.0f);  // stopRange
+    push_int(786468);   // drivingMode: rush, ignore traffic lights
+    push_float(5.0f);   // stopRange
     push_float(-1.0f);  // straightLineDistance (-1 = use roads)
     g_nativeCall();
 }
@@ -204,7 +204,7 @@ static const KeroseneApiV1* g_api       = nullptr;
 static void*                g_ctx       = nullptr;
 static int32_t              g_duration  = 60;  // seconds per location
 static int32_t              g_settle    = 5;   // seconds to wait before measuring
-static int32_t              g_drive_speed = 80; // km/h for drive mode
+static int32_t              g_drive_speed = 150; // km/h for drive mode
 static int32_t              g_arrive_radius = 20; // meters to consider "arrived"
 static bool                 g_running   = false;
 static bool                 g_vh_ok     = false;
@@ -558,7 +558,7 @@ kerosene_addon_init(const KeroseneApiV1* api) {
 
     KeroItem spd = api->add_int(g_ctx, menu, "Drive speed",
                                 "AI driving speed in km/h",
-                                80, 20, 200, 10, "%d km/h", on_drive_speed_change, nullptr);
+                                150, 20, 300, 10, "%d km/h", on_drive_speed_change, nullptr);
     api->item_set_saved(g_ctx, spd, 1);
 
     KeroItem rad = api->add_int(g_ctx, menu, "Arrival radius",
