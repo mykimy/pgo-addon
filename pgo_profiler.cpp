@@ -1370,6 +1370,8 @@ static void drive_bench_job(void*) {
     clear_player_wanted_level(ped);
     set_police_ignore_player(ped, true);
     hook_vibration();
+    if (!g_vib_hooks[0].hooked && !g_vib_hooks[1].hooked)
+        g_api->notify(g_ctx, "Tip: set Vibration & Haptics Strength to 0 in game settings");
 
     snprintf(msg, sizeof(msg), "Drive bench: %zu sections, tag=%s", total, g_bench_tag);
     g_api->notify(g_ctx, msg);
@@ -1616,6 +1618,8 @@ static void bench_run_job(void*) {
         return;
     }
     hook_vibration();
+    if (!g_vib_hooks[0].hooked && !g_vib_hooks[1].hooked)
+        g_api->notify(g_ctx, "Tip: set Vibration & Haptics Strength to 0 in game settings");
     for (size_t i = 0; i < total && !g_stop_req; i++) {
         auto& loc = g_kero_locs[i];
         Vector3 target = { loc.x, loc.y, loc.z, 0 };
