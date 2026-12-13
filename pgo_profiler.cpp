@@ -201,18 +201,34 @@ static bool get_closest_vehicle_node(float x, float y, float z, float* ox, float
     return ok;
 }
 
-static void task_vehicle_drive_to_coord(Entity ped, Entity vehicle, float x, float y, float z, float speed, int style) {
+static void task_vehicle_drive_to_coord(Entity ped, Entity vehicle, float x, float y, float z, float speed_ms, int style) {
     g_nativeInit(0x9A6288581D5D55D0ull);
     push_entity(ped);
     push_entity(vehicle);
     Vector3 dest = { x, y, z, 0 };
     push_vec3(dest);
-    push_float(speed);
+    push_float(speed_ms);
     push_int(1);
     push_int(0);
     push_int(style);
     push_float(7.5f);
     push_float(-1.0f);
+    g_nativeCall();
+}
+
+static void task_vehicle_drive_to_destination(Entity ped, Entity vehicle, float x, float y, float z, float speed_ms, int style) {
+    g_nativeInit(0xEBCABA7C80DBE5F2ull);
+    push_entity(ped);
+    push_entity(vehicle);
+    Vector3 dest = { x, y, z, 0 };
+    push_vec3(dest);
+    push_float(speed_ms);
+    push_int(0);
+    push_int(style);
+    push_float(10.0f);
+    push_float(-1.0f);
+    push_int(0);
+    push_int(0);
     g_nativeCall();
 }
 
@@ -1010,45 +1026,21 @@ static void drive_bench_job(void*) {
         }
 
         float ez = (sec.end_z < 1.0f) ? 30.0f : sec.end_z;
-        Vector3 target = { sec.end_x, sec.end_y, ez, 0 };
 
         Vector3 cur_pos = get_entity_coords(ped);
         log_drive("=== DRIVE START [%zu/%zu] ===", i + 1, total);
         log_drive("player pos: %.2f, %.2f, %.2f", cur_pos.x, cur_pos.y, cur_pos.z);
-        log_drive("dest raw:   %.2f, %.2f, %.2f", sec.end_x, sec.end_y, ez);
+        log_drive("dest: %.2f, %.2f, %.2f", sec.end_x, sec.end_y, ez);
 
-        int drive_style = 786468 | 256 | 512 | 2097152 | 4194304;
-        float dest_x = sec.end_x, dest_y = sec.end_y, dest_z = ez;
-        float snx, sny, snz;
-        if (get_closest_vehicle_node(sec.end_x, sec.end_y, ez, &snx, &sny, &snz)) {
-            float sdx = snx - sec.end_x, sdy = sny - sec.end_y;
-            float snap_dist = sqrtf(sdx*sdx + sdy*sdy);
-            log_drive("road snap:  %.2f, %.2f, %.2f (%.0fm from raw)", snx, sny, snz, snap_dist);
-            if (snap_dist < 200.0f) {
-                dest_x = snx; dest_y = sny; dest_z = snz;
-            } else {
-                log_drive("snap too far (>200m), using raw dest");
-            }
-        } else {
-            if (get_closest_vehicle_node(sec.end_x, sec.end_y, cur_pos.z, &snx, &sny, &snz)) {
-                float sdx = snx - sec.end_x, sdy = sny - sec.end_y;
-                float snap_dist = sqrtf(sdx*sdx + sdy*sdy);
-                log_drive("road snap2: %.2f, %.2f, %.2f (%.0fm, carZ=%.1f)", snx, sny, snz, snap_dist, cur_pos.z);
-                if (snap_dist < 200.0f) {
-                    dest_x = snx; dest_y = sny; dest_z = snz;
-                }
-            } else {
-                log_drive("no road node found, using raw dest");
-            }
-        }
-
-        log_drive("drive dest: %.2f, %.2f, %.2f speed=%.0f style=%d", dest_x, dest_y, dest_z, speed, drive_style);
+        int drive_style = 786603;
+        float speed_ms = speed / 3.6f;
+        log_drive("speed=%.0fkm/h (%.1fm/s) style=%d", speed, speed_ms, drive_style);
 
         set_driver_ability(ped, 1.0f);
-        set_driver_aggressiveness(ped, 1.0f);
-        task_vehicle_drive_to_coord(ped, vehicle, dest_x, dest_y, dest_z, speed, drive_style);
+        set_driver_aggressiveness(ped, 0.0f);
+        task_vehicle_drive_to_destination(ped, vehicle, sec.end_x, sec.end_y, ez, speed_ms, drive_style);
         set_drive_task_driving_style(ped, drive_style);
-        set_drive_task_cruise_speed(ped, speed);
+        set_drive_task_cruise_speed(ped, speed_ms);
 
         snprintf(msg, sizeof(msg), "[%zu/%zu] Driving to %s...", i + 1, total, sec.end_name);
         g_api->notify(g_ctx, msg);
@@ -1056,8 +1048,8 @@ static void drive_bench_job(void*) {
         int timeout_ms = 300 * 1000;
         int elapsed = 0;
         float min_dist = 999999.0f;
-        int reroute_count = 0;
         int diverge_ticks = 0;
+        int reroute_count = 0;
         bool arrived = false;
         while (elapsed < timeout_ms && !g_stop_req) {
             g_scriptWait(1000);
@@ -1080,25 +1072,18 @@ static void drive_bench_job(void*) {
                 break;
             }
 
-            if (diverge_ticks >= 8 && dist2d > min_dist + 30.0f && reroute_count < 8) {
+            if (diverge_ticks >= 10 && dist2d > min_dist + 50.0f && reroute_count < 3) {
                 reroute_count++;
-                log_drive("REROUTE #%d from %.1f,%.1f dist=%.0fm (min was %.0fm)", reroute_count, pos.x, pos.y, dist2d, min_dist);
-                float rx = dest_x, ry = dest_y, rz = dest_z;
-                float rnx, rny, rnz;
-                if (get_closest_vehicle_node(sec.end_x, sec.end_y, pos.z, &rnx, &rny, &rnz)) {
-                    float sd = sqrtf((rnx-sec.end_x)*(rnx-sec.end_x) + (rny-sec.end_y)*(rny-sec.end_y));
-                    log_drive("  resnap: %.1f,%.1f,%.1f (%.0fm)", rnx, rny, rnz, sd);
-                    if (sd < 200.0f) { rx = rnx; ry = rny; rz = rnz; }
-                }
-                task_vehicle_drive_to_coord(ped, vehicle, rx, ry, rz, speed, drive_style);
+                log_drive("REROUTE #%d dist=%.0fm (min was %.0fm)", reroute_count, dist2d, min_dist);
+                task_vehicle_drive_to_destination(ped, vehicle, sec.end_x, sec.end_y, ez, speed_ms, drive_style);
                 set_drive_task_driving_style(ped, drive_style);
-                set_drive_task_cruise_speed(ped, speed);
+                set_drive_task_cruise_speed(ped, speed_ms);
                 diverge_ticks = 0;
                 min_dist = dist2d;
             }
 
-            if (reroute_count >= 8 && dist2d > min_dist + 50.0f) {
-                log_drive("GAVE UP after %d reroutes min=%.0fm now=%.0fm", reroute_count, min_dist, dist2d);
+            if (reroute_count >= 3 && diverge_ticks >= 15) {
+                log_drive("GAVE UP min=%.0fm now=%.0fm", min_dist, dist2d);
                 snprintf(msg, sizeof(msg), "[%zu/%zu] Gave up (closest %.0fm)", i + 1, total, min_dist);
                 g_api->notify(g_ctx, msg);
                 break;
