@@ -1063,7 +1063,7 @@ static void drive_bench_job(void*) {
         snprintf(msg, sizeof(msg), "[%zu/%zu] Driving to %s...", i + 1, total, sec.end_name);
         g_api->notify(g_ctx, msg);
 
-        int timeout_ms = 300 * 1000;
+        int timeout_ms = 600 * 1000;
         int elapsed = 0;
         float min_dist = 999999.0f;
         int diverge_ticks = 0;
