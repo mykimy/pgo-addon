@@ -492,6 +492,18 @@ static bool                 g_vh_ok     = false;
 static char                 g_bench_tag[128] = "default";
 static char                 g_data_dir[512] = {};
 
+static void log_drive(const char* fmt, ...) {
+    std::string path = std::string(g_data_dir) + "drive_log.txt";
+    FILE* f = fopen(path.c_str(), "a");
+    if (!f) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fprintf(f, "\n");
+    fclose(f);
+}
+
 static std::vector<Section> g_sections;
 
 // section editing state
@@ -954,9 +966,10 @@ static void drive_bench_job(void*) {
         Vector3 target = { sec.end_x, sec.end_y, ez, 0 };
 
         Vector3 cur_pos = get_entity_coords(ped);
-        snprintf(msg, sizeof(msg), "[%zu/%zu] pos=(%.1f,%.1f,%.1f) -> dest=(%.1f,%.1f,%.1f)",
-                 i + 1, total, cur_pos.x, cur_pos.y, cur_pos.z, sec.end_x, sec.end_y, ez);
-        g_api->notify(g_ctx, msg);
+        log_drive("=== DRIVE START [%zu/%zu] ===", i + 1, total);
+        log_drive("player pos: %.2f, %.2f, %.2f", cur_pos.x, cur_pos.y, cur_pos.z);
+        log_drive("dest:       %.2f, %.2f, %.2f", sec.end_x, sec.end_y, ez);
+        log_drive("speed=%.0f radius=%.0f style=2884388", speed, radius);
 
         task_vehicle_drive_to_coord(ped, vehicle, sec.end_x, sec.end_y, ez, speed);
 
@@ -965,30 +978,26 @@ static void drive_bench_job(void*) {
 
         int timeout_ms = 300 * 1000;
         int elapsed = 0;
-        int log_counter = 0;
         while (elapsed < timeout_ms && !g_stop_req) {
             g_scriptWait(1000);
             elapsed += 1000;
-            log_counter++;
             Vector3 pos = get_entity_coords(ped);
             float dx = pos.x - sec.end_x, dy = pos.y - sec.end_y;
             float dist2d = sqrtf(dx * dx + dy * dy);
+            log_drive("t=%ds pos=%.1f,%.1f,%.1f dist=%.0fm", elapsed / 1000, pos.x, pos.y, pos.z, dist2d);
             if (dist2d < radius) {
-                snprintf(msg, sizeof(msg), "[%zu/%zu] Arrived at %s (%.0fm)", i + 1, total, sec.end_name, dist2d);
+                log_drive("ARRIVED dist=%.1fm", dist2d);
+                snprintf(msg, sizeof(msg), "[%zu/%zu] Arrived (%.0fm)", i + 1, total, dist2d);
                 g_api->notify(g_ctx, msg);
                 break;
-            }
-            if (log_counter >= 10) {
-                log_counter = 0;
-                snprintf(msg, sizeof(msg), "[%zu/%zu] dist=%.0fm to %s", i + 1, total, dist2d, sec.end_name);
-                g_api->notify(g_ctx, msg);
             }
         }
         if (elapsed >= timeout_ms) {
             Vector3 pos = get_entity_coords(ped);
             float dx = pos.x - sec.end_x, dy = pos.y - sec.end_y;
             float dist2d = sqrtf(dx * dx + dy * dy);
-            snprintf(msg, sizeof(msg), "[%zu/%zu] Timeout reaching %s (%.0fm away)", i + 1, total, sec.end_name, dist2d);
+            log_drive("TIMEOUT dist=%.0fm pos=%.1f,%.1f,%.1f", dist2d, pos.x, pos.y, pos.z);
+            snprintf(msg, sizeof(msg), "[%zu/%zu] Timeout (%.0fm away)", i + 1, total, dist2d);
             g_api->notify(g_ctx, msg);
         }
     }
