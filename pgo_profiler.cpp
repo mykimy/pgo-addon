@@ -450,6 +450,306 @@ static void stop_presentmon() {
     g_pm_process = nullptr;
 }
 
+// ── CSV report generator ───────────────────────────────────────────────────
+
+static void generate_report(const char* csv_path) {
+    FILE* f = fopen(csv_path, "r");
+    if (!f) return;
+
+    // find column indices from the header
+    char hdr[4096];
+    if (!fgets(hdr, sizeof(hdr), f)) { fclose(f); return; }
+    // strip newline
+    size_t hlen = strlen(hdr);
+    while (hlen > 0 && (hdr[hlen - 1] == '\n' || hdr[hlen - 1] == '\r')) hdr[--hlen] = 0;
+
+    // parse header columns
+    std::vector<std::string> cols;
+    { char* p = hdr; char* tok;
+      while ((tok = strtok(p, ",")) != nullptr) { cols.push_back(tok); p = nullptr; } }
+
+    int col_between_presents = -1, col_cpu_busy = -1, col_gpu_busy = -1;
+    int col_gpu_wait = -1, col_cpu_wait = -1, col_present_mode = -1;
+    int col_render_latency = -1, col_flip_delay = -1, col_input_latency = -1;
+    int col_between_display = -1;
+    for (int i = 0; i < (int)cols.size(); i++) {
+        if (cols[i] == "MsBetweenPresents") col_between_presents = i;
+        else if (cols[i] == "MsCPUBusy") col_cpu_busy = i;
+        else if (cols[i] == "MsGPUBusy") col_gpu_busy = i;
+        else if (cols[i] == "MsGPUWait") col_gpu_wait = i;
+        else if (cols[i] == "MsCPUWait") col_cpu_wait = i;
+        else if (cols[i] == "PresentMode") col_present_mode = i;
+        else if (cols[i] == "MsRenderPresentLatency") col_render_latency = i;
+        else if (cols[i] == "MsFlipDelay") col_flip_delay = i;
+        else if (cols[i] == "MsAllInputToPhotonLatency") col_input_latency = i;
+        else if (cols[i] == "MsBetweenDisplayChange") col_between_display = i;
+    }
+
+    if (col_between_presents < 0) { fclose(f); return; }
+
+    // collect data
+    std::vector<float> frametimes, cpu_busy, gpu_busy, gpu_wait, cpu_wait;
+    std::vector<float> render_lat, flip_delay, input_lat, display_change;
+    int present_mode_hw_flip = 0, present_mode_other = 0;
+
+    char line[4096];
+    while (fgets(line, sizeof(line), f)) {
+        size_t llen = strlen(line);
+        while (llen > 0 && (line[llen - 1] == '\n' || line[llen - 1] == '\r')) line[--llen] = 0;
+        if (llen == 0) continue;
+
+        // parse CSV fields
+        std::vector<const char*> fields;
+        { char* p = line; char* t;
+          while ((t = strtok(p, ",")) != nullptr) { fields.push_back(t); p = nullptr; } }
+
+        auto parse_field = [&](int col) -> float {
+            if (col < 0 || col >= (int)fields.size()) return -1.0f;
+            if (strcmp(fields[col], "NA") == 0 || fields[col][0] == 0) return -1.0f;
+            return (float)atof(fields[col]);
+        };
+
+        float ft = parse_field(col_between_presents);
+        if (ft > 0) frametimes.push_back(ft);
+
+        float v;
+        v = parse_field(col_cpu_busy); if (v >= 0) cpu_busy.push_back(v);
+        v = parse_field(col_gpu_busy); if (v >= 0) gpu_busy.push_back(v);
+        v = parse_field(col_gpu_wait); if (v >= 0) gpu_wait.push_back(v);
+        v = parse_field(col_cpu_wait); if (v >= 0) cpu_wait.push_back(v);
+        v = parse_field(col_render_latency); if (v >= 0) render_lat.push_back(v);
+        v = parse_field(col_flip_delay); if (v >= 0) flip_delay.push_back(v);
+        v = parse_field(col_input_latency); if (v >= 0) input_lat.push_back(v);
+        v = parse_field(col_between_display); if (v >= 0) display_change.push_back(v);
+
+        if (col_present_mode >= 0 && col_present_mode < (int)fields.size()) {
+            if (strstr(fields[col_present_mode], "Independent Flip"))
+                present_mode_hw_flip++;
+            else
+                present_mode_other++;
+        }
+    }
+    fclose(f);
+
+    if (frametimes.empty()) return;
+
+    // helpers
+    auto vec_avg = [](const std::vector<float>& v) -> float {
+        if (v.empty()) return 0;
+        double s = 0; for (auto x : v) s += x; return (float)(s / v.size());
+    };
+    auto vec_percentile = [](std::vector<float> v, float pct) -> float {
+        if (v.empty()) return 0;
+        std::sort(v.begin(), v.end());
+        size_t idx = (size_t)(pct / 100.0f * (v.size() - 1));
+        if (idx >= v.size()) idx = v.size() - 1;
+        return v[idx];
+    };
+    auto vec_max = [](const std::vector<float>& v) -> float {
+        float m = 0; for (auto x : v) if (x > m) m = x; return m;
+    };
+    auto vec_stddev = [&](const std::vector<float>& v) -> float {
+        if (v.size() < 2) return 0;
+        float avg = vec_avg(v);
+        double sum = 0; for (auto x : v) { double d = x - avg; sum += d * d; }
+        return (float)sqrt(sum / v.size());
+    };
+
+    size_t n = frametimes.size();
+    float ft_avg = vec_avg(frametimes);
+    float fps_avg = ft_avg > 0 ? 1000.0f / ft_avg : 0;
+
+    // FPS percentiles (low FPS = high frametime, so P1 FPS = 1000/P99 frametime)
+    float ft_p99 = vec_percentile(frametimes, 99.0f);
+    float ft_p999 = vec_percentile(frametimes, 99.9f);
+    float ft_p50 = vec_percentile(frametimes, 50.0f);
+    float ft_p95 = vec_percentile(frametimes, 95.0f);
+    float ft_max = vec_max(frametimes);
+    float fps_p1 = ft_p99 > 0 ? 1000.0f / ft_p99 : 0;
+    float fps_p01 = ft_p999 > 0 ? 1000.0f / ft_p999 : 0;
+
+    // stutters: frames > 2x average
+    int stutters = 0;
+    float stutter_thresh = ft_avg * 2.0f;
+    for (auto ft : frametimes) if (ft > stutter_thresh) stutters++;
+
+    // consistency: frames within +-10% of average
+    int consistent = 0;
+    for (auto ft : frametimes) if (ft >= ft_avg * 0.9f && ft <= ft_avg * 1.1f) consistent++;
+    float consistency_pct = 100.0f * consistent / n;
+
+    float ft_stddev = vec_stddev(frametimes);
+
+    // duration
+    float total_ms = 0; for (auto ft : frametimes) total_ms += ft;
+    float duration_s = total_ms / 1000.0f;
+
+    // GPU/CPU
+    float gpu_busy_avg = vec_avg(gpu_busy);
+    float gpu_busy_p95 = vec_percentile(gpu_busy, 95.0f);
+    float gpu_busy_p99 = vec_percentile(gpu_busy, 99.0f);
+    float cpu_busy_avg = vec_avg(cpu_busy);
+    float cpu_busy_p95 = vec_percentile(cpu_busy, 95.0f);
+    float cpu_busy_p99 = vec_percentile(cpu_busy, 99.0f);
+
+    float gpu_util = ft_avg > 0 ? 100.0f * gpu_busy_avg / ft_avg : 0;
+    float gpu_headroom = ft_avg - gpu_busy_avg;
+
+    // CPU-bound frames
+    int cpu_bound = 0;
+    size_t min_sz = cpu_busy.size() < gpu_busy.size() ? cpu_busy.size() : gpu_busy.size();
+    for (size_t i = 0; i < min_sz; i++)
+        if (cpu_busy[i] > gpu_busy[i]) cpu_bound++;
+    float cpu_bound_pct = min_sz > 0 ? 100.0f * cpu_bound / min_sz : 0;
+
+    // latency
+    float render_lat_avg = vec_avg(render_lat);
+    float flip_delay_avg = vec_avg(flip_delay);
+    float input_lat_avg = vec_avg(input_lat);
+
+    // present mode
+    int total_pm = present_mode_hw_flip + present_mode_other;
+
+    // rolling FPS (10-second windows)
+    struct RollingWindow { float time_start; float fps_avg; };
+    std::vector<RollingWindow> rolling;
+    {
+        float window_ms = 10000.0f;
+        float elapsed = 0;
+        size_t win_start = 0;
+        for (size_t i = 0; i < n; i++) {
+            elapsed += frametimes[i];
+            while (elapsed - frametimes[win_start] > window_ms && win_start < i) {
+                elapsed -= frametimes[win_start];
+                win_start++;
+            }
+            if (elapsed >= window_ms) {
+                size_t count = i - win_start + 1;
+                float avg_ft = elapsed / count;
+                float t_start = 0;
+                for (size_t j = 0; j < win_start; j++) t_start += frametimes[j];
+                rolling.push_back({ t_start / 1000.0f, 1000.0f / avg_ft });
+            }
+        }
+    }
+
+    // thermal check: compare first vs last quarter rolling FPS
+    float fps_first_q = 0, fps_last_q = 0;
+    if (rolling.size() >= 4) {
+        size_t q = rolling.size() / 4;
+        for (size_t i = 0; i < q; i++) fps_first_q += rolling[i].fps_avg;
+        fps_first_q /= q;
+        for (size_t i = rolling.size() - q; i < rolling.size(); i++) fps_last_q += rolling[i].fps_avg;
+        fps_last_q /= q;
+    }
+
+    // build report path: same as CSV but _report.txt
+    std::string report_path(csv_path);
+    size_t dot = report_path.rfind('.');
+    if (dot != std::string::npos)
+        report_path = report_path.substr(0, dot) + "_report.txt";
+    else
+        report_path += "_report.txt";
+
+    FILE* rpt = fopen(report_path.c_str(), "w");
+    if (!rpt) return;
+
+    fprintf(rpt, "=== PGO Bench Report ===\n");
+    fprintf(rpt, "CSV: %s\n", csv_path);
+    fprintf(rpt, "Frames: %zu | Duration: %.1fs\n\n", n, duration_s);
+
+    fprintf(rpt, "--- FPS ---\n");
+    fprintf(rpt, "  Avg:   %.1f\n", fps_avg);
+    fprintf(rpt, "  P1:    %.1f\n", fps_p1);
+    fprintf(rpt, "  P0.1:  %.1f\n\n", fps_p01);
+
+    fprintf(rpt, "--- Frametime (ms) ---\n");
+    fprintf(rpt, "  Avg:   %.2f\n", ft_avg);
+    fprintf(rpt, "  P50:   %.2f\n", ft_p50);
+    fprintf(rpt, "  P95:   %.2f\n", ft_p95);
+    fprintf(rpt, "  P99:   %.2f\n", ft_p99);
+    fprintf(rpt, "  P99.9: %.2f\n", ft_p999);
+    fprintf(rpt, "  Max:   %.2f\n", ft_max);
+    fprintf(rpt, "  StdDev: %.2f\n\n", ft_stddev);
+
+    fprintf(rpt, "--- Stability ---\n");
+    fprintf(rpt, "  Stutters (>2x avg): %d / %zu (%.2f%%)\n", stutters, n, 100.0f * stutters / n);
+    fprintf(rpt, "  Consistency (+-10%%): %.1f%%\n\n", consistency_pct);
+
+    fprintf(rpt, "--- GPU ---\n");
+    fprintf(rpt, "  Busy avg:  %.2f ms\n", gpu_busy_avg);
+    fprintf(rpt, "  Busy P95:  %.2f ms\n", gpu_busy_p95);
+    fprintf(rpt, "  Busy P99:  %.2f ms\n", gpu_busy_p99);
+    fprintf(rpt, "  Utilization: %.0f%%\n", gpu_util);
+    fprintf(rpt, "  Headroom: %.2f ms\n", gpu_headroom);
+    if (!gpu_wait.empty())
+        fprintf(rpt, "  Wait avg:  %.2f ms\n", vec_avg(gpu_wait));
+    fprintf(rpt, "\n");
+
+    fprintf(rpt, "--- CPU ---\n");
+    fprintf(rpt, "  Busy avg:  %.2f ms\n", cpu_busy_avg);
+    fprintf(rpt, "  Busy P95:  %.2f ms\n", cpu_busy_p95);
+    fprintf(rpt, "  Busy P99:  %.2f ms\n", cpu_busy_p99);
+    if (!cpu_wait.empty())
+        fprintf(rpt, "  Wait avg:  %.2f ms\n", vec_avg(cpu_wait));
+    fprintf(rpt, "\n");
+
+    fprintf(rpt, "--- Bottleneck ---\n");
+    fprintf(rpt, "  CPU-bound frames: %.1f%%\n", cpu_bound_pct);
+    if (cpu_bound_pct > 60)
+        fprintf(rpt, "  >> CPU is the bottleneck\n");
+    else if (cpu_bound_pct < 40)
+        fprintf(rpt, "  >> GPU is the bottleneck\n");
+    else
+        fprintf(rpt, "  >> Mixed (CPU/GPU balanced)\n");
+    fprintf(rpt, "\n");
+
+    fprintf(rpt, "--- Latency ---\n");
+    if (!render_lat.empty())
+        fprintf(rpt, "  Render-to-present: %.2f ms\n", render_lat_avg);
+    if (!flip_delay.empty())
+        fprintf(rpt, "  Flip delay: %.2f ms\n", flip_delay_avg);
+    if (!input_lat.empty())
+        fprintf(rpt, "  Input-to-photon: %.2f ms\n", input_lat_avg);
+    fprintf(rpt, "\n");
+
+    fprintf(rpt, "--- Present Mode ---\n");
+    if (total_pm > 0) {
+        fprintf(rpt, "  HW Independent Flip: %d / %d (%.1f%%)\n",
+                present_mode_hw_flip, total_pm, 100.0f * present_mode_hw_flip / total_pm);
+        if (present_mode_other > 0)
+            fprintf(rpt, "  Other modes: %d (%.1f%%)\n",
+                    present_mode_other, 100.0f * present_mode_other / total_pm);
+    }
+    fprintf(rpt, "\n");
+
+    // rolling FPS timeline
+    if (rolling.size() >= 2) {
+        fprintf(rpt, "--- Rolling FPS (10s windows) ---\n");
+        for (size_t i = 0; i < rolling.size(); i += rolling.size() / 20 + 1)
+            fprintf(rpt, "  %5.0fs: %.1f FPS\n", rolling[i].time_start, rolling[i].fps_avg);
+        fprintf(rpt, "  %5.0fs: %.1f FPS\n", rolling.back().time_start, rolling.back().fps_avg);
+
+        if (fps_first_q > 0 && fps_last_q > 0) {
+            float delta_pct = 100.0f * (fps_last_q - fps_first_q) / fps_first_q;
+            fprintf(rpt, "\n  First quarter avg: %.1f FPS\n", fps_first_q);
+            fprintf(rpt, "  Last quarter avg:  %.1f FPS\n", fps_last_q);
+            fprintf(rpt, "  Delta: %+.1f%%", delta_pct);
+            if (delta_pct < -5.0f)
+                fprintf(rpt, " >> possible thermal throttling");
+            fprintf(rpt, "\n");
+        }
+    }
+
+    fclose(rpt);
+
+    if (g_api) {
+        char notif[512];
+        snprintf(notif, sizeof(notif), "Report: %s", report_path.c_str());
+        g_api->notify(g_ctx, notif);
+    }
+}
+
 // ── Kerosene data: locations & vehicles ─────────────────────────────────────
 
 struct KeroLoc {
@@ -1148,6 +1448,7 @@ static void drive_bench_job(void*) {
 
     // save results first (safe, no game natives)
     stop_presentmon();
+    generate_report(pm_csv.c_str());
 
     // exit vehicle
     g_scriptWait(500);
@@ -1260,6 +1561,7 @@ static void bench_run_job(void*) {
         g_scriptWait(static_cast<DWORD>(g_duration * 1000));
     }
     stop_presentmon();
+    generate_report(pm_csv.c_str());
     snprintf(msg, sizeof(msg), g_stop_req ? "Bench stopped — CSV: %s" : "Bench done — CSV: %s", pm_csv.c_str());
     g_api->notify(g_ctx, msg);
     g_running = false;
