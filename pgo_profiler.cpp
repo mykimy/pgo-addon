@@ -172,8 +172,9 @@ static void task_vehicle_drive_to_coord(Entity ped, Entity vehicle, float x, flo
     g_nativeInit(0x9A6288581D5D55D0ull);
     push_entity(ped);
     push_entity(vehicle);
-    Vector3 dest = { x, y, z, 0 };
-    push_vec3(dest);
+    push_float(x);
+    push_float(y);
+    push_float(z);
     push_float(speed);
     push_int(0);
     push_int(0);
