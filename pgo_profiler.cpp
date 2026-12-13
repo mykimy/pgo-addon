@@ -172,12 +172,11 @@ static void task_vehicle_drive_to_coord(Entity ped, Entity vehicle, float x, flo
     g_nativeInit(0x9A6288581D5D55D0ull);
     push_entity(ped);
     push_entity(vehicle);
-    push_float(x);
-    push_float(y);
-    push_float(z);
+    Vector3 dest = { x, y, z, 0 };
+    push_vec3(dest);
     push_float(speed);
     push_int(0);
-    push_int(0);
+    push_int(1);
     push_int(2884388);
     push_float(10.0f);
     push_float(-1.0f);
@@ -953,6 +952,12 @@ static void drive_bench_job(void*) {
 
         float ez = (sec.end_z < 1.0f) ? 30.0f : sec.end_z;
         Vector3 target = { sec.end_x, sec.end_y, ez, 0 };
+
+        Vector3 start_pos = get_entity_coords(ped);
+        snprintf(msg, sizeof(msg), "[%zu/%zu] pos=(%.1f,%.1f,%.1f) -> dest=(%.1f,%.1f,%.1f)",
+                 i + 1, total, start_pos.x, start_pos.y, start_pos.z, sec.end_x, sec.end_y, ez);
+        g_api->notify(g_ctx, msg);
+
         task_vehicle_drive_to_coord(ped, vehicle, sec.end_x, sec.end_y, ez, speed);
 
         snprintf(msg, sizeof(msg), "[%zu/%zu] Driving to %s...", i + 1, total, sec.end_name);
@@ -973,7 +978,7 @@ static void drive_bench_job(void*) {
                 g_api->notify(g_ctx, msg);
                 break;
             }
-            if (log_counter >= 30) {
+            if (log_counter >= 10) {
                 log_counter = 0;
                 snprintf(msg, sizeof(msg), "[%zu/%zu] dist=%.0fm to %s", i + 1, total, dist2d, sec.end_name);
                 g_api->notify(g_ctx, msg);
