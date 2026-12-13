@@ -322,15 +322,20 @@ struct VibHook {
     BYTE* fn;
     bool hooked;
 };
-static VibHook g_vib_hooks[2] = {};
+static VibHook g_vib_hooks[3] = {};
 
-static void patch_fn(VibHook& h, BYTE* fn) {
+static void patch_fn(VibHook& h, BYTE* fn, bool ret_true = false) {
     h.fn = fn;
     DWORD old;
     if (VirtualProtect(fn, 8, PAGE_EXECUTE_READWRITE, &old)) {
         memcpy(h.orig, fn, 8);
-        fn[0] = 0x31; fn[1] = 0xC0; // xor eax, eax
-        fn[2] = 0xC3; // ret
+        if (ret_true) {
+            fn[0] = 0xB8; fn[1] = 0x01; fn[2] = 0x00; fn[3] = 0x00; fn[4] = 0x00; // mov eax, 1
+            fn[5] = 0xC3; // ret
+        } else {
+            fn[0] = 0x31; fn[1] = 0xC0; // xor eax, eax
+            fn[2] = 0xC3; // ret
+        }
         VirtualProtect(fn, 8, old, &old);
         FlushInstructionCache(GetCurrentProcess(), fn, 8);
         h.hooked = true;
@@ -349,7 +354,7 @@ static void unpatch_fn(VibHook& h) {
 }
 
 static void hook_vibration() {
-    if (g_vib_hooks[0].hooked || g_vib_hooks[1].hooked) return;
+    if (g_vib_hooks[0].hooked || g_vib_hooks[1].hooked || g_vib_hooks[2].hooked) return;
 
     // hook SDL3's SDL_RumbleGamepad (primary vibration path in Vodka)
     HMODULE sdl = GetModuleHandleA("SDL3.dll");
@@ -364,6 +369,14 @@ static void hook_vibration() {
     if (xi) {
         BYTE* fn = (BYTE*)GetProcAddress(xi, "XInputSetState");
         if (fn) patch_fn(g_vib_hooks[1], fn);
+    }
+
+    // hook HidD_SetOutputReport for DualSense native HID rumble (playstation.rs path)
+    HMODULE hid = GetModuleHandleA("hid.dll");
+    if (!hid) hid = LoadLibraryA("hid.dll");
+    if (hid) {
+        BYTE* fn = (BYTE*)GetProcAddress(hid, "HidD_SetOutputReport");
+        if (fn) patch_fn(g_vib_hooks[2], fn, true);
     }
 }
 
