@@ -232,9 +232,11 @@ static void task_vehicle_drive_to_destination(Entity ped, Entity vehicle, float 
     g_nativeCall();
 }
 
-static void clear_ped_tasks(Entity ped) {
-    g_nativeInit(0xE1EF3C1216AFF2CDull);
+static void task_leave_any_vehicle(Entity ped) {
+    g_nativeInit(0xC090DDB8AFB2AB20ull);
     push_entity(ped);
+    push_int(0);
+    push_int(0);
     g_nativeCall();
 }
 
@@ -1128,9 +1130,9 @@ static void drive_bench_job(void*) {
     // save results first (safe, no game natives)
     stop_presentmon();
 
-    // give player back control
+    // exit vehicle
     g_scriptWait(500);
-    clear_ped_tasks(ped);
+    task_leave_any_vehicle(ped);
 
     snprintf(msg, sizeof(msg), g_stop_req ? "Drive bench stopped — CSV: %s" : "Drive bench done — CSV: %s", pm_csv.c_str());
     g_api->notify(g_ctx, msg);
