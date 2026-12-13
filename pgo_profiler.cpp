@@ -1032,7 +1032,7 @@ static void drive_bench_job(void*) {
         log_drive("player pos: %.2f, %.2f, %.2f", cur_pos.x, cur_pos.y, cur_pos.z);
         log_drive("dest: %.2f, %.2f, %.2f", sec.end_x, sec.end_y, ez);
 
-        int drive_style = 786603;
+        int drive_style = 786603 & ~128;
         float speed_ms = speed / 3.6f;
         log_drive("speed=%.0fkm/h (%.1fm/s) style=%d", speed, speed_ms, drive_style);
 
