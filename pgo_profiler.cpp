@@ -168,18 +168,30 @@ static void set_entity_as_no_longer_needed(Entity e) {
     g_nativeCall();
 }
 
-static void task_vehicle_drive_to_coord(Entity ped, Entity vehicle, float x, float y, float z, float speed) {
-    g_nativeInit(0x9A6288581D5D55D0ull);
+static void set_driver_ability(Entity ped, float ability) {
+    g_nativeInit(0xFBD03A3C4E6A0057ull);
+    push_entity(ped);
+    push_float(ability);
+    g_nativeCall();
+}
+
+static void set_driver_aggressiveness(Entity ped, float aggr) {
+    g_nativeInit(0x35EFB1C358CE09F7ull);
+    push_entity(ped);
+    push_float(aggr);
+    g_nativeCall();
+}
+
+static void task_vehicle_drive_straight_to_point(Entity ped, Entity vehicle, float x, float y, float z, float speed) {
+    g_nativeInit(0x69A0F5D6F7600D04ull);
     push_entity(ped);
     push_entity(vehicle);
     Vector3 dest = { x, y, z, 0 };
     push_vec3(dest);
     push_float(speed);
+    push_float(10.0f);
+    push_int(786468 | 256 | 512 | 2097152 | 4194304);
     push_int(0);
-    push_int(0);
-    push_int(2884388 | 16777216);
-    push_float(20.0f);
-    push_float(9999.0f);
     g_nativeCall();
 }
 
@@ -969,9 +981,11 @@ static void drive_bench_job(void*) {
         log_drive("=== DRIVE START [%zu/%zu] ===", i + 1, total);
         log_drive("player pos: %.2f, %.2f, %.2f", cur_pos.x, cur_pos.y, cur_pos.z);
         log_drive("dest:       %.2f, %.2f, %.2f", sec.end_x, sec.end_y, ez);
-        log_drive("speed=%.0f radius=%.0f style=2884388", speed, radius);
+        log_drive("speed=%.0f radius=%.0f STRAIGHT_TO_POINT", speed, radius);
 
-        task_vehicle_drive_to_coord(ped, vehicle, sec.end_x, sec.end_y, ez, speed);
+        set_driver_ability(ped, 1.0f);
+        set_driver_aggressiveness(ped, 1.0f);
+        task_vehicle_drive_straight_to_point(ped, vehicle, sec.end_x, sec.end_y, ez, speed);
 
         snprintf(msg, sizeof(msg), "[%zu/%zu] Driving to %s...", i + 1, total, sec.end_name);
         g_api->notify(g_ctx, msg);
