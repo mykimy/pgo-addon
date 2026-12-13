@@ -191,7 +191,7 @@ static void task_vehicle_drive_straight_to_point(Entity ped, Entity vehicle, flo
     push_float(speed);
     push_float(10.0f);
     push_int(786468 | 256 | 512 | 2097152 | 4194304);
-    push_int(0);
+    push_int(1);
     g_nativeCall();
 }
 
