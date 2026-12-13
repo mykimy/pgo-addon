@@ -523,7 +523,7 @@ static void save_sections() {
     FILE* f = fopen(sections_path().c_str(), "w");
     if (!f) return;
     for (auto& s : g_sections)
-        fprintf(f, "%s %.2f %.2f %.2f %s %.2f %.2f %.2f %d %d %s\n",
+        fprintf(f, "%s|%.4f|%.4f|%.4f|%s|%.4f|%.4f|%.4f|%d|%d|%s\n",
                 s.start_name, s.start_x, s.start_y, s.start_z,
                 s.end_name, s.end_x, s.end_y, s.end_z,
                 s.weather_idx, s.hour, s.vehicle);
@@ -534,14 +534,25 @@ static void load_sections() {
     g_sections.clear();
     FILE* f = fopen(sections_path().c_str(), "r");
     if (!f) return;
-    Section s;
-    char line[512];
+    char line[1024];
     while (fgets(line, sizeof(line), f)) {
-        if (sscanf(line, "%63s %f %f %f %63s %f %f %f %d %d %63s",
-                   s.start_name, &s.start_x, &s.start_y, &s.start_z,
-                   s.end_name, &s.end_x, &s.end_y, &s.end_z,
-                   &s.weather_idx, &s.hour, s.vehicle) == 11)
-            g_sections.push_back(s);
+        char* nl = strchr(line, '\n'); if (nl) *nl = '\0';
+        nl = strchr(line, '\r'); if (nl) *nl = '\0';
+        if (line[0] == '\0') continue;
+        Section s;
+        memset(&s, 0, sizeof(s));
+        char* tok = strtok(line, "|");  if (!tok) continue; strncpy(s.start_name, tok, 63);
+        tok = strtok(nullptr, "|");     if (!tok) continue; s.start_x = (float)atof(tok);
+        tok = strtok(nullptr, "|");     if (!tok) continue; s.start_y = (float)atof(tok);
+        tok = strtok(nullptr, "|");     if (!tok) continue; s.start_z = (float)atof(tok);
+        tok = strtok(nullptr, "|");     if (!tok) continue; strncpy(s.end_name, tok, 63);
+        tok = strtok(nullptr, "|");     if (!tok) continue; s.end_x = (float)atof(tok);
+        tok = strtok(nullptr, "|");     if (!tok) continue; s.end_y = (float)atof(tok);
+        tok = strtok(nullptr, "|");     if (!tok) continue; s.end_z = (float)atof(tok);
+        tok = strtok(nullptr, "|");     if (!tok) continue; s.weather_idx = atoi(tok);
+        tok = strtok(nullptr, "|");     if (!tok) continue; s.hour = atoi(tok);
+        tok = strtok(nullptr, "|");     if (!tok) continue; strncpy(s.vehicle, tok, 63);
+        g_sections.push_back(s);
     }
     fclose(f);
 }
@@ -948,19 +959,30 @@ static void drive_bench_job(void*) {
 
         int timeout_ms = 300 * 1000;
         int elapsed = 0;
+        int log_counter = 0;
         while (elapsed < timeout_ms && !g_stop_req) {
             g_scriptWait(1000);
             elapsed += 1000;
+            log_counter++;
             Vector3 pos = get_entity_coords(ped);
-            float dist = distance_3d(pos, target);
-            if (dist < radius) {
-                snprintf(msg, sizeof(msg), "[%zu/%zu] Arrived at %s", i + 1, total, sec.end_name);
+            float dx = pos.x - sec.end_x, dy = pos.y - sec.end_y;
+            float dist2d = sqrtf(dx * dx + dy * dy);
+            if (dist2d < radius) {
+                snprintf(msg, sizeof(msg), "[%zu/%zu] Arrived at %s (%.0fm)", i + 1, total, sec.end_name, dist2d);
                 g_api->notify(g_ctx, msg);
                 break;
             }
+            if (log_counter >= 30) {
+                log_counter = 0;
+                snprintf(msg, sizeof(msg), "[%zu/%zu] dist=%.0fm to %s", i + 1, total, dist2d, sec.end_name);
+                g_api->notify(g_ctx, msg);
+            }
         }
         if (elapsed >= timeout_ms) {
-            snprintf(msg, sizeof(msg), "[%zu/%zu] Timeout reaching %s", i + 1, total, sec.end_name);
+            Vector3 pos = get_entity_coords(ped);
+            float dx = pos.x - sec.end_x, dy = pos.y - sec.end_y;
+            float dist2d = sqrtf(dx * dx + dy * dy);
+            snprintf(msg, sizeof(msg), "[%zu/%zu] Timeout reaching %s (%.0fm away)", i + 1, total, sec.end_name, dist2d);
             g_api->notify(g_ctx, msg);
         }
     }
@@ -1130,6 +1152,12 @@ kerosene_addon_init(const KeroseneApiV1* api) {
     load_kerosene_locations();
     load_kerosene_vehicles();
     load_sections();
+    {
+        char init_msg[256];
+        snprintf(init_msg, sizeof(init_msg), "PGO: %zu sections loaded, %zu locations, %zu vehicles",
+                 g_sections.size(), g_kero_locs.size(), g_kero_vehs.size());
+        api->notify(g_ctx, init_msg);
+    }
 
     // ── Main page (MUST be first menu_create) ──
     KeroMenu menu = api->menu_create(g_ctx, "PGO & Bench");
