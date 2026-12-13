@@ -953,9 +953,9 @@ static void drive_bench_job(void*) {
         float ez = (sec.end_z < 1.0f) ? 30.0f : sec.end_z;
         Vector3 target = { sec.end_x, sec.end_y, ez, 0 };
 
-        Vector3 start_pos = get_entity_coords(ped);
+        Vector3 cur_pos = get_entity_coords(ped);
         snprintf(msg, sizeof(msg), "[%zu/%zu] pos=(%.1f,%.1f,%.1f) -> dest=(%.1f,%.1f,%.1f)",
-                 i + 1, total, start_pos.x, start_pos.y, start_pos.z, sec.end_x, sec.end_y, ez);
+                 i + 1, total, cur_pos.x, cur_pos.y, cur_pos.z, sec.end_x, sec.end_y, ez);
         g_api->notify(g_ctx, msg);
 
         task_vehicle_drive_to_coord(ped, vehicle, sec.end_x, sec.end_y, ez, speed);
