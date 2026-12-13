@@ -949,8 +949,6 @@ static void drive_bench_job(void*) {
         int timeout_ms = 300 * 1000;
         int elapsed = 0;
         while (elapsed < timeout_ms && !g_stop_req) {
-            clear_player_wanted_level(ped);
-            set_police_ignore_player(ped, true);
             g_scriptWait(1000);
             elapsed += 1000;
             Vector3 pos = get_entity_coords(ped);
