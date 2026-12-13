@@ -182,7 +182,33 @@ static void set_driver_aggressiveness(Entity ped, float aggr) {
     g_nativeCall();
 }
 
-static void task_vehicle_drive_to_coord(Entity ped, Entity vehicle, float x, float y, float z, float speed) {
+static void set_new_waypoint(float x, float y) {
+    g_nativeInit(0xFE43368D1F66A0D4ull);
+    push_float(x);
+    push_float(y);
+    g_nativeCall();
+}
+
+static bool get_closest_vehicle_node(float x, float y, float z, float* ox, float* oy, float* oz) {
+    float pos[8] = {0};
+    float hdg[4] = {0};
+    g_nativeInit(0x34DBCCABDC3002B3ull);
+    Vector3 probe = { x, y, z, 0 };
+    push_vec3(probe);
+    g_nativePush64((uint64_t)(uintptr_t)pos);
+    g_nativePush64((uint64_t)(uintptr_t)hdg);
+    push_int(1);
+    push_float(3.0f);
+    push_int(0);
+    uint64_t* r = g_nativeCall();
+    if (r && r[0]) {
+        *ox = pos[0]; *oy = pos[1]; *oz = pos[2];
+        return true;
+    }
+    return false;
+}
+
+static void task_vehicle_drive_to_coord(Entity ped, Entity vehicle, float x, float y, float z, float speed, int style) {
     g_nativeInit(0x9A6288581D5D55D0ull);
     push_entity(ped);
     push_entity(vehicle);
@@ -191,7 +217,7 @@ static void task_vehicle_drive_to_coord(Entity ped, Entity vehicle, float x, flo
     push_float(speed);
     push_int(1);
     push_int(0);
-    push_int(786468 | 256 | 512 | 2097152 | 4194304);
+    push_int(style);
     push_float(7.5f);
     push_float(-1.0f);
     g_nativeCall();
@@ -996,13 +1022,41 @@ static void drive_bench_job(void*) {
         Vector3 cur_pos = get_entity_coords(ped);
         log_drive("=== DRIVE START [%zu/%zu] ===", i + 1, total);
         log_drive("player pos: %.2f, %.2f, %.2f", cur_pos.x, cur_pos.y, cur_pos.z);
-        log_drive("dest:       %.2f, %.2f, %.2f", sec.end_x, sec.end_y, ez);
-        log_drive("speed=%.0f radius=%.0f DRIVE_TO_COORD+offroad", speed, radius);
+        log_drive("dest raw:   %.2f, %.2f, %.2f", sec.end_x, sec.end_y, ez);
+
+        set_new_waypoint(sec.end_x, sec.end_y);
+
+        int drive_style = 786468 | 256 | 512 | 2097152 | 4194304;
+        float dx = sec.end_x, dy = sec.end_y, dz = ez;
+        float snx, sny, snz;
+        if (get_closest_vehicle_node(sec.end_x, sec.end_y, ez, &snx, &sny, &snz)) {
+            float sdx = snx - sec.end_x, sdy = sny - sec.end_y;
+            float snap_dist = sqrtf(sdx*sdx + sdy*sdy);
+            log_drive("road snap:  %.2f, %.2f, %.2f (%.0fm from raw)", snx, sny, snz, snap_dist);
+            if (snap_dist < 120.0f) {
+                dx = snx; dy = sny; dz = snz;
+            } else {
+                log_drive("snap too far (>120m), using raw dest");
+            }
+        } else {
+            if (get_closest_vehicle_node(sec.end_x, sec.end_y, cur_pos.z, &snx, &sny, &snz)) {
+                float sdx = snx - sec.end_x, sdy = sny - sec.end_y;
+                float snap_dist = sqrtf(sdx*sdx + sdy*sdy);
+                log_drive("road snap2: %.2f, %.2f, %.2f (%.0fm, carZ=%.1f)", snx, sny, snz, snap_dist, cur_pos.z);
+                if (snap_dist < 120.0f) {
+                    dx = snx; dy = sny; dz = snz;
+                }
+            } else {
+                log_drive("no road node found, using raw dest");
+            }
+        }
+
+        log_drive("drive dest: %.2f, %.2f, %.2f speed=%.0f style=%d", dx, dy, dz, speed, drive_style);
 
         set_driver_ability(ped, 1.0f);
         set_driver_aggressiveness(ped, 1.0f);
-        task_vehicle_drive_to_coord(ped, vehicle, sec.end_x, sec.end_y, ez, speed);
-        set_drive_task_driving_style(ped, 786468 | 256 | 512 | 2097152 | 4194304);
+        task_vehicle_drive_to_coord(ped, vehicle, dx, dy, dz, speed, drive_style);
+        set_drive_task_driving_style(ped, drive_style);
         set_drive_task_cruise_speed(ped, speed);
 
         snprintf(msg, sizeof(msg), "[%zu/%zu] Driving to %s...", i + 1, total, sec.end_name);
