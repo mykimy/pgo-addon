@@ -313,6 +313,12 @@ static void enable_god_mode(Entity ped) {
     set_entity_health(ped, 99999);
 }
 
+static void stop_control_shake() {
+    g_nativeInit(0xA1732372C73E95CFull);
+    push_int(0);
+    g_nativeCall();
+}
+
 static void disable_god_mode(Entity ped) {
     set_entity_invincible(ped, false);
     set_entity_can_be_damaged(ped, true);
@@ -1368,6 +1374,7 @@ static void drive_bench_job(void*) {
 
         set_driver_ability(ped, 1.0f);
         set_driver_aggressiveness(ped, 0.0f);
+        stop_control_shake();
         set_vehicle_forward_speed(vehicle, 5.0f);
         task_vehicle_drive_to_coord(ped, vehicle, sec.end_x, sec.end_y, ez, speed_ms, drive_style);
         set_drive_task_driving_style(ped, drive_style);
@@ -1386,6 +1393,7 @@ static void drive_bench_job(void*) {
         while (elapsed < timeout_ms && !g_stop_req) {
             g_scriptWait(1000);
             elapsed += 1000;
+            stop_control_shake();
             Vector3 pos = get_entity_coords(ped);
             float ddx = pos.x - sec.end_x, ddy = pos.y - sec.end_y;
             float dist2d = sqrtf(ddx * ddx + ddy * ddy);
@@ -1548,10 +1556,12 @@ static void bench_run_job(void*) {
         set_entity_coords(ped, target);
         snprintf(msg, sizeof(msg), "[%zu/%zu] %s — settling %ds...", i + 1, total, loc.name.c_str(), g_settle);
         g_api->notify(g_ctx, msg);
+        stop_control_shake();
         g_scriptWait(static_cast<DWORD>(g_settle * 1000));
         if (g_stop_req) break;
         snprintf(msg, sizeof(msg), "[%zu/%zu] %s — recording %ds...", i + 1, total, loc.name.c_str(), g_duration);
         g_api->notify(g_ctx, msg);
+        stop_control_shake();
         g_scriptWait(static_cast<DWORD>(g_duration * 1000));
     }
     stop_presentmon();
