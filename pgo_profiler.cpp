@@ -314,44 +314,61 @@ static void enable_god_mode(Entity ped) {
 }
 
 // ── Controller vibration suppression (in-memory hook) ─────────────────────
+// Vodka uses SDL3's SDL_RumbleGamepad for vibration (XInput is only a fallback).
+// We patch both functions to no-op (xor eax,eax; ret) during the bench.
 
-static BYTE g_vib_orig[8] = {};
-static BYTE* g_vib_fn = nullptr;
-static bool g_vib_hooked = false;
+struct VibHook {
+    BYTE orig[8];
+    BYTE* fn;
+    bool hooked;
+};
+static VibHook g_vib_hooks[2] = {};
+
+static void patch_fn(VibHook& h, BYTE* fn) {
+    h.fn = fn;
+    DWORD old;
+    if (VirtualProtect(fn, 8, PAGE_EXECUTE_READWRITE, &old)) {
+        memcpy(h.orig, fn, 8);
+        fn[0] = 0x31; fn[1] = 0xC0; // xor eax, eax
+        fn[2] = 0xC3; // ret
+        VirtualProtect(fn, 8, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), fn, 8);
+        h.hooked = true;
+    }
+}
+
+static void unpatch_fn(VibHook& h) {
+    if (!h.hooked || !h.fn) return;
+    DWORD old;
+    if (VirtualProtect(h.fn, 8, PAGE_EXECUTE_READWRITE, &old)) {
+        memcpy(h.fn, h.orig, 8);
+        VirtualProtect(h.fn, 8, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), h.fn, 8);
+    }
+    h.hooked = false;
+}
 
 static void hook_vibration() {
-    if (g_vib_hooked) return;
-    const char* dlls[] = { "xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll", nullptr };
-    HMODULE xi = nullptr;
-    for (int i = 0; dlls[i] && !xi; i++)
-        xi = GetModuleHandleA(dlls[i]);
-    if (!xi) {
-        for (int i = 0; dlls[i] && !xi; i++)
-            xi = LoadLibraryA(dlls[i]);
+    if (g_vib_hooks[0].hooked || g_vib_hooks[1].hooked) return;
+
+    // hook SDL3's SDL_RumbleGamepad (primary vibration path in Vodka)
+    HMODULE sdl = GetModuleHandleA("SDL3.dll");
+    if (sdl) {
+        BYTE* fn = (BYTE*)GetProcAddress(sdl, "SDL_RumbleGamepad");
+        if (fn) patch_fn(g_vib_hooks[0], fn);
     }
-    if (!xi) return;
-    g_vib_fn = (BYTE*)GetProcAddress(xi, "XInputSetState");
-    if (!g_vib_fn) return;
-    DWORD old;
-    if (VirtualProtect(g_vib_fn, 8, PAGE_EXECUTE_READWRITE, &old)) {
-        memcpy(g_vib_orig, g_vib_fn, 8);
-        g_vib_fn[0] = 0x31; g_vib_fn[1] = 0xC0; // xor eax, eax (return 0 = SUCCESS)
-        g_vib_fn[2] = 0xC3; // ret
-        VirtualProtect(g_vib_fn, 8, old, &old);
-        FlushInstructionCache(GetCurrentProcess(), g_vib_fn, 8);
-        g_vib_hooked = true;
+
+    // hook XInput as fallback
+    HMODULE xi = GetModuleHandleA("xinput1_4.dll");
+    if (!xi) xi = GetModuleHandleA("xinput1_3.dll");
+    if (xi) {
+        BYTE* fn = (BYTE*)GetProcAddress(xi, "XInputSetState");
+        if (fn) patch_fn(g_vib_hooks[1], fn);
     }
 }
 
 static void unhook_vibration() {
-    if (!g_vib_hooked || !g_vib_fn) return;
-    DWORD old;
-    if (VirtualProtect(g_vib_fn, 8, PAGE_EXECUTE_READWRITE, &old)) {
-        memcpy(g_vib_fn, g_vib_orig, 8);
-        VirtualProtect(g_vib_fn, 8, old, &old);
-        FlushInstructionCache(GetCurrentProcess(), g_vib_fn, 8);
-    }
-    g_vib_hooked = false;
+    for (auto& h : g_vib_hooks) unpatch_fn(h);
 }
 
 static void disable_god_mode(Entity ped) {
