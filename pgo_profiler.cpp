@@ -1128,6 +1128,10 @@ static void drive_bench_job(void*) {
     // save results first (safe, no game natives)
     stop_presentmon();
 
+    // give player back control
+    g_scriptWait(500);
+    clear_ped_tasks(ped);
+
     snprintf(msg, sizeof(msg), g_stop_req ? "Drive bench stopped — CSV: %s" : "Drive bench done — CSV: %s", pm_csv.c_str());
     g_api->notify(g_ctx, msg);
     g_running = false;
