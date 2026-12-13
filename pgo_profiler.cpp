@@ -238,6 +238,14 @@ static void clear_ped_tasks(Entity ped) {
     g_nativeCall();
 }
 
+static void set_vehicle_forward_speed(Entity vehicle, float speed) {
+    g_nativeInit(0x60ED09180606D50Bull);
+    push_entity(vehicle);
+    push_float(speed);
+    push_int(0);
+    g_nativeCall();
+}
+
 static void set_drive_task_driving_style(Entity ped, int style) {
     g_nativeInit(0x827750982531E41Cull);
     push_entity(ped);
@@ -435,6 +443,7 @@ static bool start_presentmon(const char* csv_path) {
 static void stop_presentmon() {
     if (!g_pm_process) return;
     TerminateProcess(g_pm_process, 0);
+    WaitForSingleObject(g_pm_process, 2000);
     CloseHandle(g_pm_process);
     g_pm_process = nullptr;
 }
@@ -1044,6 +1053,7 @@ static void drive_bench_job(void*) {
 
         set_driver_ability(ped, 1.0f);
         set_driver_aggressiveness(ped, 0.0f);
+        set_vehicle_forward_speed(vehicle, 5.0f);
         task_vehicle_drive_to_coord(ped, vehicle, sec.end_x, sec.end_y, ez, speed_ms, drive_style);
         set_drive_task_driving_style(ped, drive_style);
         set_drive_task_cruise_speed(ped, speed_ms);
@@ -1115,23 +1125,25 @@ static void drive_bench_job(void*) {
         }
     }
 
-    stop_presentmon();
-
-    // stop AI task before cleanup to avoid crash
+    // stop AI task first to avoid crash during cleanup
     clear_ped_tasks(ped);
-    g_scriptWait(500);
+    g_scriptWait(1000);
 
     // restore god mode, police & traffic
     disable_god_mode(ped);
-    g_scriptWait(100);
+    g_scriptWait(200);
     set_max_wanted_level(5);
     set_police_ignore_player(ped, false);
+    g_scriptWait(200);
 
     // cleanup vehicle
     if (spawned_vehicle.a != 0 || spawned_vehicle.b != 0) {
-        g_scriptWait(500);
         set_entity_as_no_longer_needed(spawned_vehicle);
+        g_scriptWait(500);
     }
+
+    // stop presentmon last (after all native calls are done)
+    stop_presentmon();
 
     snprintf(msg, sizeof(msg), g_stop_req ? "Drive bench stopped — CSV: %s" : "Drive bench done — CSV: %s", pm_csv.c_str());
     g_api->notify(g_ctx, msg);
