@@ -968,6 +968,25 @@ static void drive_bench_job(void*) {
     Entity ped = player_ped_id();
     if (ped.a == 0 && ped.b == 0) { g_api->notify(g_ctx, "No player ped"); g_running = false; return; }
 
+    // wait for the user to close the Kerosene overlay
+    if (KEROSENE_API_HAS(g_api, get_state)) {
+        uint32_t st = g_api->get_state(g_ctx);
+        if (st & KEROSENE_STATE_MENU_OPEN) {
+            g_api->notify(g_ctx, "Close the Kerosene menu to start the bench");
+            for (int w = 0; w < 300 && !g_stop_req; w++) {
+                g_scriptWait(100);
+                st = g_api->get_state(g_ctx);
+                if (!(st & KEROSENE_STATE_MENU_OPEN)) break;
+            }
+            if (st & KEROSENE_STATE_MENU_OPEN) {
+                g_api->notify(g_ctx, "Menu still open — bench cancelled");
+                g_running = false;
+                return;
+            }
+            g_scriptWait(500);
+        }
+    }
+
     char msg[512];
     size_t total = g_sections.size();
     float speed = static_cast<float>(g_drive_speed);
