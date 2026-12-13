@@ -232,6 +232,12 @@ static void task_vehicle_drive_to_destination(Entity ped, Entity vehicle, float 
     g_nativeCall();
 }
 
+static void clear_ped_tasks(Entity ped) {
+    g_nativeInit(0xE1EF3C1216AFF2CDull);
+    push_entity(ped);
+    g_nativeCall();
+}
+
 static void set_drive_task_driving_style(Entity ped, int style) {
     g_nativeInit(0x827750982531E41Cull);
     push_entity(ped);
@@ -1111,13 +1117,18 @@ static void drive_bench_job(void*) {
 
     stop_presentmon();
 
+    // stop AI task before cleanup to avoid crash
+    clear_ped_tasks(ped);
+    g_scriptWait(500);
+
     // restore god mode, police & traffic
     disable_god_mode(ped);
+    g_scriptWait(100);
     set_max_wanted_level(5);
     set_police_ignore_player(ped, false);
 
-    // cleanup vehicle only on normal completion (stop mid-drive can crash)
-    if (!g_stop_req && (spawned_vehicle.a != 0 || spawned_vehicle.b != 0)) {
+    // cleanup vehicle
+    if (spawned_vehicle.a != 0 || spawned_vehicle.b != 0) {
         g_scriptWait(500);
         set_entity_as_no_longer_needed(spawned_vehicle);
     }
