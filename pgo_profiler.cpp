@@ -1125,24 +1125,7 @@ static void drive_bench_job(void*) {
         }
     }
 
-    // stop AI task first to avoid crash during cleanup
-    clear_ped_tasks(ped);
-    g_scriptWait(1000);
-
-    // restore god mode, police & traffic
-    disable_god_mode(ped);
-    g_scriptWait(200);
-    set_max_wanted_level(5);
-    set_police_ignore_player(ped, false);
-    g_scriptWait(200);
-
-    // cleanup vehicle
-    if (spawned_vehicle.a != 0 || spawned_vehicle.b != 0) {
-        set_entity_as_no_longer_needed(spawned_vehicle);
-        g_scriptWait(500);
-    }
-
-    // stop presentmon last (after all native calls are done)
+    // save results first (safe, no game natives)
     stop_presentmon();
 
     snprintf(msg, sizeof(msg), g_stop_req ? "Drive bench stopped — CSV: %s" : "Drive bench done — CSV: %s", pm_csv.c_str());
