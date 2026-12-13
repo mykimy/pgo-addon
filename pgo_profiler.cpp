@@ -742,12 +742,6 @@ static void generate_report(const char* csv_path) {
     }
 
     fclose(rpt);
-
-    if (g_api) {
-        char notif[512];
-        snprintf(notif, sizeof(notif), "Report: %s", report_path.c_str());
-        g_api->notify(g_ctx, notif);
-    }
 }
 
 // ── Kerosene data: locations & vehicles ─────────────────────────────────────
