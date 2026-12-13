@@ -313,24 +313,45 @@ static void enable_god_mode(Entity ped) {
     set_entity_health(ped, 99999);
 }
 
-typedef struct { WORD wLeftMotorSpeed; WORD wRightMotorSpeed; } XI_VIBRATION;
-typedef DWORD(WINAPI* XInputSetState_t)(DWORD, XI_VIBRATION*);
-static XInputSetState_t g_pXInputSetState = nullptr;
-static bool g_xinput_resolved = false;
+// ── Controller vibration suppression (in-memory hook) ─────────────────────
 
-static void stop_controller_vibration() {
-    if (!g_xinput_resolved) {
-        g_xinput_resolved = true;
-        HMODULE xi = LoadLibraryA("xinput1_4.dll");
-        if (!xi) xi = LoadLibraryA("xinput1_3.dll");
-        if (!xi) xi = LoadLibraryA("xinput9_1_0.dll");
-        if (xi) g_pXInputSetState = (XInputSetState_t)GetProcAddress(xi, "XInputSetState");
+static BYTE g_vib_orig[8] = {};
+static BYTE* g_vib_fn = nullptr;
+static bool g_vib_hooked = false;
+
+static void hook_vibration() {
+    if (g_vib_hooked) return;
+    const char* dlls[] = { "xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll", nullptr };
+    HMODULE xi = nullptr;
+    for (int i = 0; dlls[i] && !xi; i++)
+        xi = GetModuleHandleA(dlls[i]);
+    if (!xi) {
+        for (int i = 0; dlls[i] && !xi; i++)
+            xi = LoadLibraryA(dlls[i]);
     }
-    if (g_pXInputSetState) {
-        XI_VIBRATION vib = { 0, 0 };
-        for (DWORD i = 0; i < 4; i++)
-            g_pXInputSetState(i, &vib);
+    if (!xi) return;
+    g_vib_fn = (BYTE*)GetProcAddress(xi, "XInputSetState");
+    if (!g_vib_fn) return;
+    DWORD old;
+    if (VirtualProtect(g_vib_fn, 8, PAGE_EXECUTE_READWRITE, &old)) {
+        memcpy(g_vib_orig, g_vib_fn, 8);
+        g_vib_fn[0] = 0x31; g_vib_fn[1] = 0xC0; // xor eax, eax (return 0 = SUCCESS)
+        g_vib_fn[2] = 0xC3; // ret
+        VirtualProtect(g_vib_fn, 8, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), g_vib_fn, 8);
+        g_vib_hooked = true;
     }
+}
+
+static void unhook_vibration() {
+    if (!g_vib_hooked || !g_vib_fn) return;
+    DWORD old;
+    if (VirtualProtect(g_vib_fn, 8, PAGE_EXECUTE_READWRITE, &old)) {
+        memcpy(g_vib_fn, g_vib_orig, 8);
+        VirtualProtect(g_vib_fn, 8, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), g_vib_fn, 8);
+    }
+    g_vib_hooked = false;
 }
 
 static void disable_god_mode(Entity ped) {
@@ -1313,11 +1334,12 @@ static void drive_bench_job(void*) {
         return;
     }
 
-    // god mode + disable police for the duration of the bench
+    // god mode + disable police + kill vibration for the duration of the bench
     enable_god_mode(ped);
     set_max_wanted_level(0);
     clear_player_wanted_level(ped);
     set_police_ignore_player(ped, true);
+    hook_vibration();
 
     snprintf(msg, sizeof(msg), "Drive bench: %zu sections, tag=%s", total, g_bench_tag);
     g_api->notify(g_ctx, msg);
@@ -1388,7 +1410,6 @@ static void drive_bench_job(void*) {
 
         set_driver_ability(ped, 1.0f);
         set_driver_aggressiveness(ped, 0.0f);
-        stop_controller_vibration();
         set_vehicle_forward_speed(vehicle, 5.0f);
         task_vehicle_drive_to_coord(ped, vehicle, sec.end_x, sec.end_y, ez, speed_ms, drive_style);
         set_drive_task_driving_style(ped, drive_style);
@@ -1407,7 +1428,6 @@ static void drive_bench_job(void*) {
         while (elapsed < timeout_ms && !g_stop_req) {
             g_scriptWait(1000);
             elapsed += 1000;
-            stop_controller_vibration();
             Vector3 pos = get_entity_coords(ped);
             float ddx = pos.x - sec.end_x, ddy = pos.y - sec.end_y;
             float dist2d = sqrtf(ddx * ddx + ddy * ddy);
@@ -1465,6 +1485,7 @@ static void drive_bench_job(void*) {
     // save results first (safe, no game natives)
     stop_presentmon();
     generate_report(pm_csv.c_str());
+    unhook_vibration();
 
     // exit vehicle
     g_scriptWait(500);
@@ -1564,22 +1585,22 @@ static void bench_run_job(void*) {
         g_running = false;
         return;
     }
+    hook_vibration();
     for (size_t i = 0; i < total && !g_stop_req; i++) {
         auto& loc = g_kero_locs[i];
         Vector3 target = { loc.x, loc.y, loc.z, 0 };
         set_entity_coords(ped, target);
         snprintf(msg, sizeof(msg), "[%zu/%zu] %s — settling %ds...", i + 1, total, loc.name.c_str(), g_settle);
         g_api->notify(g_ctx, msg);
-        stop_controller_vibration();
         g_scriptWait(static_cast<DWORD>(g_settle * 1000));
         if (g_stop_req) break;
         snprintf(msg, sizeof(msg), "[%zu/%zu] %s — recording %ds...", i + 1, total, loc.name.c_str(), g_duration);
         g_api->notify(g_ctx, msg);
-        stop_controller_vibration();
         g_scriptWait(static_cast<DWORD>(g_duration * 1000));
     }
     stop_presentmon();
     generate_report(pm_csv.c_str());
+    unhook_vibration();
     snprintf(msg, sizeof(msg), g_stop_req ? "Bench stopped — CSV: %s" : "Bench done — CSV: %s", pm_csv.c_str());
     g_api->notify(g_ctx, msg);
     g_running = false;
@@ -1786,6 +1807,7 @@ kerosene_addon_init(const KeroseneApiV1* api) {
 extern "C" KEROSENE_EXPORT void KEROSENE_CALL
 kerosene_addon_shutdown(void) {
     stop_presentmon();
+    unhook_vibration();
     g_running = false;
     g_kero_locs.clear();
     g_kero_vehs.clear();
