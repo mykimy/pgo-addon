@@ -978,25 +978,36 @@ static void drive_bench_job(void*) {
 
         int timeout_ms = 300 * 1000;
         int elapsed = 0;
+        float min_dist = 999999.0f;
+        bool arrived = false;
         while (elapsed < timeout_ms && !g_stop_req) {
             g_scriptWait(1000);
             elapsed += 1000;
             Vector3 pos = get_entity_coords(ped);
             float dx = pos.x - sec.end_x, dy = pos.y - sec.end_y;
             float dist2d = sqrtf(dx * dx + dy * dy);
-            log_drive("t=%ds pos=%.1f,%.1f,%.1f dist=%.0fm", elapsed / 1000, pos.x, pos.y, pos.z, dist2d);
+            if (dist2d < min_dist) min_dist = dist2d;
+            log_drive("t=%ds pos=%.1f,%.1f,%.1f dist=%.0fm min=%.0fm", elapsed / 1000, pos.x, pos.y, pos.z, dist2d, min_dist);
             if (dist2d < radius) {
-                log_drive("ARRIVED dist=%.1fm", dist2d);
+                log_drive("ARRIVED exact dist=%.1fm", dist2d);
                 snprintf(msg, sizeof(msg), "[%zu/%zu] Arrived (%.0fm)", i + 1, total, dist2d);
                 g_api->notify(g_ctx, msg);
+                arrived = true;
+                break;
+            }
+            if (elapsed > 20000 && min_dist < 300.0f && dist2d > min_dist + 100.0f) {
+                log_drive("ARRIVED closest-approach min=%.0fm now=%.0fm", min_dist, dist2d);
+                snprintf(msg, sizeof(msg), "[%zu/%zu] Passed dest (closest %.0fm)", i + 1, total, min_dist);
+                g_api->notify(g_ctx, msg);
+                arrived = true;
                 break;
             }
         }
-        if (elapsed >= timeout_ms) {
+        if (!arrived) {
             Vector3 pos = get_entity_coords(ped);
             float dx = pos.x - sec.end_x, dy = pos.y - sec.end_y;
             float dist2d = sqrtf(dx * dx + dy * dy);
-            log_drive("TIMEOUT dist=%.0fm pos=%.1f,%.1f,%.1f", dist2d, pos.x, pos.y, pos.z);
+            log_drive("TIMEOUT dist=%.0fm min=%.0fm pos=%.1f,%.1f,%.1f", dist2d, min_dist, pos.x, pos.y, pos.z);
             snprintf(msg, sizeof(msg), "[%zu/%zu] Timeout (%.0fm away)", i + 1, total, dist2d);
             g_api->notify(g_ctx, msg);
         }
