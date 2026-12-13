@@ -1038,7 +1038,7 @@ static void drive_bench_job(void*) {
 
         set_driver_ability(ped, 1.0f);
         set_driver_aggressiveness(ped, 0.0f);
-        task_vehicle_drive_to_destination(ped, vehicle, sec.end_x, sec.end_y, ez, speed_ms, drive_style);
+        task_vehicle_drive_to_coord(ped, vehicle, sec.end_x, sec.end_y, ez, speed_ms, drive_style);
         set_drive_task_driving_style(ped, drive_style);
         set_drive_task_cruise_speed(ped, speed_ms);
 
@@ -1051,6 +1051,7 @@ static void drive_bench_job(void*) {
         int diverge_ticks = 0;
         int reroute_count = 0;
         bool arrived = false;
+        bool moving = false;
         while (elapsed < timeout_ms && !g_stop_req) {
             g_scriptWait(1000);
             elapsed += 1000;
@@ -1063,7 +1064,8 @@ static void drive_bench_job(void*) {
             } else {
                 diverge_ticks++;
             }
-            log_drive("t=%ds pos=%.1f,%.1f,%.1f dist=%.0fm min=%.0fm", elapsed / 1000, pos.x, pos.y, pos.z, dist2d, min_dist);
+            if (!moving && dist2d < min_dist - 5.0f) moving = true;
+            log_drive("t=%ds pos=%.1f,%.1f,%.1f dist=%.0fm min=%.0fm div=%d", elapsed / 1000, pos.x, pos.y, pos.z, dist2d, min_dist, diverge_ticks);
             if (dist2d < radius) {
                 log_drive("ARRIVED exact dist=%.1fm", dist2d);
                 snprintf(msg, sizeof(msg), "[%zu/%zu] Arrived (%.0fm)", i + 1, total, dist2d);
@@ -1072,17 +1074,25 @@ static void drive_bench_job(void*) {
                 break;
             }
 
-            if (diverge_ticks >= 10 && dist2d > min_dist + 50.0f && reroute_count < 3) {
+            if (moving && diverge_ticks >= 8) {
+                log_drive("ARRIVED closest-approach min=%.0fm now=%.0fm", min_dist, dist2d);
+                snprintf(msg, sizeof(msg), "[%zu/%zu] Closest approach (%.0fm)", i + 1, total, min_dist);
+                g_api->notify(g_ctx, msg);
+                arrived = true;
+                break;
+            }
+
+            if (diverge_ticks >= 15 && reroute_count < 2) {
                 reroute_count++;
                 log_drive("REROUTE #%d dist=%.0fm (min was %.0fm)", reroute_count, dist2d, min_dist);
-                task_vehicle_drive_to_destination(ped, vehicle, sec.end_x, sec.end_y, ez, speed_ms, drive_style);
+                task_vehicle_drive_to_coord(ped, vehicle, sec.end_x, sec.end_y, ez, speed_ms, drive_style);
                 set_drive_task_driving_style(ped, drive_style);
                 set_drive_task_cruise_speed(ped, speed_ms);
                 diverge_ticks = 0;
                 min_dist = dist2d;
             }
 
-            if (reroute_count >= 3 && diverge_ticks >= 15) {
+            if (reroute_count >= 2 && diverge_ticks >= 10) {
                 log_drive("GAVE UP min=%.0fm now=%.0fm", min_dist, dist2d);
                 snprintf(msg, sizeof(msg), "[%zu/%zu] Gave up (closest %.0fm)", i + 1, total, min_dist);
                 g_api->notify(g_ctx, msg);
