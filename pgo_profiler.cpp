@@ -523,6 +523,8 @@ static void stop_presentmon() {
 
 // ── Addon state ─────────────────────────────────────────────────────────────
 
+static const char* ADDON_VERSION = "7.0.0";
+
 static const KeroseneApiV1* g_api       = nullptr;
 static void*                g_ctx       = nullptr;
 static int32_t              g_duration  = 60;
@@ -545,11 +547,17 @@ static const DriveMode DRIVE_MODES[] = {
     { "Straight", 16777216   }, // ignores road network, beelines to destination
 };
 static const int NUM_DRIVE_MODES = sizeof(DRIVE_MODES) / sizeof(DRIVE_MODES[0]);
-static int get_drive_style() { return DRIVE_MODES[g_drive_mode].style; }
+static int safe_drive_idx() { return (g_drive_mode >= 0 && g_drive_mode < NUM_DRIVE_MODES) ? g_drive_mode : 0; }
+static int get_drive_style() { return DRIVE_MODES[safe_drive_idx()].style; }
+static const char* get_drive_mode_name() { return DRIVE_MODES[safe_drive_idx()].name; }
 
-static void ensure_bench_dir() {
+static bool ensure_bench_dir() {
     snprintf(g_bench_dir, sizeof(g_bench_dir), "%sbenchs\\", g_data_dir);
-    CreateDirectoryA(g_bench_dir, nullptr);
+    if (!CreateDirectoryA(g_bench_dir, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
+        if (g_api) g_api->notify(g_ctx, "Failed to create benchs directory");
+        return false;
+    }
+    return true;
 }
 
 static void log_drive(const char* fmt, ...) {
@@ -710,10 +718,16 @@ static void generate_report(const char* csv_path) {
         while (llen > 0 && (line[llen - 1] == '\n' || line[llen - 1] == '\r')) line[--llen] = 0;
         if (llen == 0) continue;
 
-        // parse CSV fields
+        // parse CSV fields (preserving empty fields, unlike strtok)
         std::vector<const char*> fields;
-        { char* p = line; char* t;
-          while ((t = strtok(p, ",")) != nullptr) { fields.push_back(t); p = nullptr; } }
+        { char* p = line;
+          for (;;) {
+              fields.push_back(p);
+              char* comma = strchr(p, ',');
+              if (!comma) break;
+              *comma = '\0';
+              p = comma + 1;
+          } }
 
         auto parse_field = [&](int col) -> float {
             if (col < 0 || col >= (int)fields.size()) return -1.0f;
@@ -873,8 +887,8 @@ static void generate_report(const char* csv_path) {
     fprintf(rpt, "--- Versions ---\n");
     fprintf(rpt, "  Vodka:    %s\n", get_vodka_version().c_str());
     fprintf(rpt, "  Kerosene: %s\n", get_kerosene_version().c_str());
-    fprintf(rpt, "  Addon:    7.0.0\n");
-    fprintf(rpt, "  Drive mode: %s (%d)\n\n", DRIVE_MODES[g_drive_mode].name, DRIVE_MODES[g_drive_mode].style);
+    fprintf(rpt, "  Addon:    %s\n", ADDON_VERSION);
+    fprintf(rpt, "  Drive mode: %s (%d)\n\n", get_drive_mode_name(), get_drive_style());
 
     auto settings = read_game_settings();
     if (!settings.empty()) {
@@ -1499,7 +1513,7 @@ static void drive_bench_job(void*) {
     clear_player_wanted_level(ped);
     set_police_ignore_player(ped, true);
     hook_vibration();
-    if (!g_vib_hooks[0].hooked && !g_vib_hooks[1].hooked)
+    if (!g_vib_hooks[0].hooked && !g_vib_hooks[1].hooked && !g_vib_hooks[2].hooked)
         g_api->notify(g_ctx, "Tip: set Vibration & Haptics Strength to 0 in game settings");
 
     snprintf(msg, sizeof(msg), "Drive bench: %zu sections, tag=%s", total, g_bench_tag);
@@ -1520,9 +1534,11 @@ static void drive_bench_job(void*) {
         Vector3 start_pos = { sec.start_x, sec.start_y, sz, 0 };
         set_entity_coords(ped, start_pos);
 
+        const char* weather_name = (sec.weather_idx >= 0 && sec.weather_idx < NUM_WEATHER_PRESETS)
+                                   ? WEATHER_PRESETS[sec.weather_idx] : "?";
         snprintf(msg, sizeof(msg), "[%zu/%zu] %s->%s | %s %dh — spawning %s...",
                  i + 1, total, sec.start_name, sec.end_name,
-                 WEATHER_PRESETS[sec.weather_idx], sec.hour, sec.vehicle);
+                 weather_name, sec.hour, sec.vehicle);
         g_api->notify(g_ctx, msg);
 
         g_scriptWait(1000);
@@ -1567,7 +1583,7 @@ static void drive_bench_job(void*) {
 
         int drive_style = get_drive_style();
         float speed_ms = speed / 3.6f;
-        log_drive("speed=%.0fkm/h (%.1fm/s) style=%d (%s)", speed, speed_ms, drive_style, DRIVE_MODES[g_drive_mode].name);
+        log_drive("speed=%.0fkm/h (%.1fm/s) style=%d (%s)", speed, speed_ms, drive_style, get_drive_mode_name());
 
         set_driver_ability(ped, 1.0f);
         set_driver_aggressiveness(ped, 1.0f);
@@ -1686,6 +1702,7 @@ static void on_arrive_radius_change(void*, int32_t val) { g_arrive_radius = val;
 static KeroItem g_drive_mode_item = 0;
 
 static void on_drive_mode_change(void*, int32_t val) {
+    if (val < 0 || val >= NUM_DRIVE_MODES) val = 0;
     g_drive_mode = val;
     if (KEROSENE_API_HAS(g_api, item_set_text) && g_drive_mode_item)
         g_api->item_set_text(g_ctx, g_drive_mode_item, DRIVE_MODES[val].name);
@@ -1758,7 +1775,7 @@ static void bench_run_job(void*) {
         return;
     }
     hook_vibration();
-    if (!g_vib_hooks[0].hooked && !g_vib_hooks[1].hooked)
+    if (!g_vib_hooks[0].hooked && !g_vib_hooks[1].hooked && !g_vib_hooks[2].hooked)
         g_api->notify(g_ctx, "Tip: set Vibration & Haptics Strength to 0 in game settings");
     for (size_t i = 0; i < total && !g_stop_req; i++) {
         auto& loc = g_kero_locs[i];
@@ -1802,7 +1819,7 @@ kerosene_addon_info(KeroseneAddonInfoV1* out) {
     out->flags     = 0;
     strncpy(out->id,      "io.github.mykimy.pgo-profiler", sizeof(out->id) - 1);
     strncpy(out->name,    "PGO Profiler & Bench",          sizeof(out->name) - 1);
-    strncpy(out->version, "7.0.0",                         sizeof(out->version) - 1);
+    strncpy(out->version, ADDON_VERSION,                    sizeof(out->version) - 1);
     return KEROSENE_OK;
 }
 
@@ -1935,7 +1952,7 @@ kerosene_addon_init(const KeroseneApiV1* api) {
     api->item_set_saved(g_ctx, spd, 1);
 
     g_drive_mode_item = api->add_int(g_ctx, menu, "Drive mode",
-                                "Fast / Rush / Reckless / Normal",
+                                "Rush / Normal / Reckless / Straight",
                                 0, 0, NUM_DRIVE_MODES - 1, 1, "%d", on_drive_mode_change, nullptr);
     if (KEROSENE_API_HAS(api, item_set_text))
         api->item_set_text(g_ctx, g_drive_mode_item, DRIVE_MODES[0].name);
