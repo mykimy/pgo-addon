@@ -1503,6 +1503,10 @@ static void drive_bench_job(void*) {
                 g_api->notify(g_ctx, msg);
                 break;
             }
+
+            // periodic speed boost — AI respects road speed limits, force it
+            if (elapsed % 3000 == 0)
+                set_vehicle_forward_speed(vehicle, speed_ms);
         }
         if (!arrived && elapsed >= timeout_ms) {
             Vector3 pos = get_entity_coords(ped);
