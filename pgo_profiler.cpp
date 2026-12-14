@@ -521,6 +521,104 @@ static void stop_presentmon() {
     g_pm_process = nullptr;
 }
 
+// ── Version & settings helpers for reports ─────────────────────────────────
+
+static std::string vodka_dir() {
+    if (!g_dll_module) return "";
+    char dir[512];
+    DWORD len = GetModuleFileNameA(g_dll_module, dir, sizeof(dir));
+    if (len == 0) return "";
+    // DLL is in mods/ — go up twice to get vodka root
+    char* s1 = strrchr(dir, '\\'); if (s1) *s1 = '\0';
+    char* s2 = strrchr(dir, '\\'); if (s2) s2[1] = '\0';
+    return std::string(dir);
+}
+
+static std::string read_first_line(const std::string& path) {
+    FILE* f = fopen(path.c_str(), "r");
+    if (!f) return "";
+    char buf[256];
+    if (!fgets(buf, sizeof(buf), f)) { fclose(f); return ""; }
+    fclose(f);
+    size_t len = strlen(buf);
+    while (len > 0 && (buf[len-1] == '\n' || buf[len-1] == '\r')) buf[--len] = '\0';
+    return std::string(buf);
+}
+
+static std::string get_vodka_version() {
+    std::string vdir = vodka_dir();
+    if (vdir.empty()) return "?";
+    std::string cl = vdir + "CHANGELOG.md";
+    FILE* f = fopen(cl.c_str(), "r");
+    if (!f) return "?";
+    char buf[256];
+    while (fgets(buf, sizeof(buf), f)) {
+        if (buf[0] == '#' && buf[1] == '#' && buf[2] == ' ') {
+            fclose(f);
+            char* p = buf + 3;
+            while (*p == ' ') p++;
+            size_t len = strlen(p);
+            while (len > 0 && (p[len-1] == '\n' || p[len-1] == '\r' || p[len-1] == ' ')) p[--len] = '\0';
+            // strip trailing " - description"
+            char* dash = strstr(p, " - ");
+            if (dash) *dash = '\0';
+            return std::string(p);
+        }
+    }
+    fclose(f);
+    return "?";
+}
+
+static std::string get_kerosene_version() {
+    std::string vdir = vodka_dir();
+    if (vdir.empty()) return "?";
+    return read_first_line(vdir + "mods\\Kerosene\\version.txt");
+}
+
+static std::string find_game_settings() {
+    std::string vdir = vodka_dir();
+    if (vdir.empty()) return "";
+    std::string saves = vdir + "..\\Saves\\data\\";
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA((saves + "*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return "";
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != '.') {
+            std::string ini = saves + fd.cFileName + "\\settings.ini";
+            FILE* f = fopen(ini.c_str(), "r");
+            if (f) { fclose(f); FindClose(h); return ini; }
+        }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    return "";
+}
+
+struct GameSetting { std::string key, value; };
+
+static std::vector<GameSetting> read_game_settings() {
+    std::vector<GameSetting> out;
+    std::string path = find_game_settings();
+    if (path.empty()) return out;
+    FILE* f = fopen(path.c_str(), "r");
+    if (!f) return out;
+    char buf[256];
+    while (fgets(buf, sizeof(buf), f)) {
+        if (buf[0] == '[' || buf[0] == '\n' || buf[0] == '\r') continue;
+        char* eq = strchr(buf, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char* k = buf; while (*k == ' ') k++;
+        char* v = eq + 1; while (*v == ' ') v++;
+        size_t vlen = strlen(v);
+        while (vlen > 0 && (v[vlen-1] == '\n' || v[vlen-1] == '\r' || v[vlen-1] == ' ')) v[--vlen] = '\0';
+        size_t klen = strlen(k);
+        while (klen > 0 && k[klen-1] == ' ') k[--klen] = '\0';
+        out.push_back({std::string(k), std::string(v)});
+    }
+    fclose(f);
+    return out;
+}
+
 // ── CSV report generator ───────────────────────────────────────────────────
 
 static void generate_report(const char* csv_path) {
@@ -728,6 +826,20 @@ static void generate_report(const char* csv_path) {
     fprintf(rpt, "=== PGO Bench Report ===\n");
     fprintf(rpt, "CSV: %s\n", csv_path);
     fprintf(rpt, "Frames: %zu | Duration: %.1fs\n\n", n, duration_s);
+
+    fprintf(rpt, "--- Versions ---\n");
+    fprintf(rpt, "  Vodka:    %s\n", get_vodka_version().c_str());
+    fprintf(rpt, "  Kerosene: %s\n", get_kerosene_version().c_str());
+    fprintf(rpt, "  Addon:    7.0.0\n");
+    fprintf(rpt, "  Drive mode: %s (%d)\n\n", DRIVE_MODES[g_drive_mode].name, DRIVE_MODES[g_drive_mode].style);
+
+    auto settings = read_game_settings();
+    if (!settings.empty()) {
+        fprintf(rpt, "--- Game Settings ---\n");
+        for (auto& s : settings)
+            fprintf(rpt, "  %s = %s\n", s.key.c_str(), s.value.c_str());
+        fprintf(rpt, "\n");
+    }
 
     fprintf(rpt, "--- FPS ---\n");
     fprintf(rpt, "  Avg:   %.1f\n", fps_avg);
