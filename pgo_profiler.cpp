@@ -521,6 +521,49 @@ static void stop_presentmon() {
     g_pm_process = nullptr;
 }
 
+// ── Addon state ─────────────────────────────────────────────────────────────
+
+static const KeroseneApiV1* g_api       = nullptr;
+static void*                g_ctx       = nullptr;
+static int32_t              g_duration  = 60;
+static int32_t              g_settle    = 5;
+static int32_t              g_drive_speed = 200;
+static int32_t              g_drive_mode = 0;
+static int32_t              g_arrive_radius = 20;
+static bool                 g_running   = false;
+static bool                 g_stop_req  = false;
+static bool                 g_vh_ok     = false;
+static char                 g_bench_tag[128] = "default";
+static char                 g_data_dir[512] = {};
+static char                 g_bench_dir[512] = {};
+
+struct DriveMode { const char* name; int style; };
+static const DriveMode DRIVE_MODES[] = {
+    { "Rush",     1074528293 }, // fast, overtakes, runs red lights, avoids collisions
+    { "Normal",   786603     }, // civil, respects traffic, stops at lights
+    { "Reckless", 2883621    }, // aggressive, shortest path, off-road, wrong way
+    { "Straight", 16777216   }, // ignores road network, beelines to destination
+};
+static const int NUM_DRIVE_MODES = sizeof(DRIVE_MODES) / sizeof(DRIVE_MODES[0]);
+static int get_drive_style() { return DRIVE_MODES[g_drive_mode].style; }
+
+static void ensure_bench_dir() {
+    snprintf(g_bench_dir, sizeof(g_bench_dir), "%sbenchs\\", g_data_dir);
+    CreateDirectoryA(g_bench_dir, nullptr);
+}
+
+static void log_drive(const char* fmt, ...) {
+    std::string path = std::string(g_bench_dir) + "drive_log.txt";
+    FILE* f = fopen(path.c_str(), "a");
+    if (!f) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fprintf(f, "\n");
+    fclose(f);
+}
+
 // ── Version & settings helpers for reports ─────────────────────────────────
 
 static std::string vodka_dir() {
@@ -1034,49 +1077,6 @@ struct Section {
     int hour;
     char vehicle[64]; // model name from vehicles.txt
 };
-
-// ── Addon state ─────────────────────────────────────────────────────────────
-
-static const KeroseneApiV1* g_api       = nullptr;
-static void*                g_ctx       = nullptr;
-static int32_t              g_duration  = 60;
-static int32_t              g_settle    = 5;
-static int32_t              g_drive_speed = 200;
-static int32_t              g_drive_mode = 0;
-static int32_t              g_arrive_radius = 20;
-static bool                 g_running   = false;
-static bool                 g_stop_req  = false;
-static bool                 g_vh_ok     = false;
-static char                 g_bench_tag[128] = "default";
-static char                 g_data_dir[512] = {};
-static char                 g_bench_dir[512] = {};
-
-struct DriveMode { const char* name; int style; };
-static const DriveMode DRIVE_MODES[] = {
-    { "Rush",     1074528293 }, // fast, overtakes, runs red lights, avoids collisions
-    { "Normal",   786603     }, // civil, respects traffic, stops at lights
-    { "Reckless", 2883621    }, // aggressive, shortest path, off-road, wrong way
-    { "Straight", 16777216   }, // ignores road network, beelines to destination
-};
-static const int NUM_DRIVE_MODES = sizeof(DRIVE_MODES) / sizeof(DRIVE_MODES[0]);
-static int get_drive_style() { return DRIVE_MODES[g_drive_mode].style; }
-
-static void ensure_bench_dir() {
-    snprintf(g_bench_dir, sizeof(g_bench_dir), "%sbenchs\\", g_data_dir);
-    CreateDirectoryA(g_bench_dir, nullptr);
-}
-
-static void log_drive(const char* fmt, ...) {
-    std::string path = std::string(g_bench_dir) + "drive_log.txt";
-    FILE* f = fopen(path.c_str(), "a");
-    if (!f) return;
-    va_list ap;
-    va_start(ap, fmt);
-    vfprintf(f, fmt, ap);
-    va_end(ap);
-    fprintf(f, "\n");
-    fclose(f);
-}
 
 static std::vector<Section> g_sections;
 
