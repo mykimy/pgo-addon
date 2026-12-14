@@ -929,7 +929,7 @@ static const KeroseneApiV1* g_api       = nullptr;
 static void*                g_ctx       = nullptr;
 static int32_t              g_duration  = 60;
 static int32_t              g_settle    = 5;
-static int32_t              g_drive_speed = 80;
+static int32_t              g_drive_speed = 200;
 static int32_t              g_arrive_radius = 20;
 static bool                 g_running   = false;
 static bool                 g_stop_req  = false;
@@ -1441,7 +1441,7 @@ static void drive_bench_job(void*) {
         log_drive("speed=%.0fkm/h (%.1fm/s) style=%d", speed, speed_ms, drive_style);
 
         set_driver_ability(ped, 1.0f);
-        set_driver_aggressiveness(ped, 0.0f);
+        set_driver_aggressiveness(ped, 1.0f);
         set_vehicle_forward_speed(vehicle, 5.0f);
         task_vehicle_drive_to_coord(ped, vehicle, sec.end_x, sec.end_y, ez, speed_ms, drive_style);
         set_drive_task_driving_style(ped, drive_style);
@@ -1790,7 +1790,7 @@ kerosene_addon_init(const KeroseneApiV1* api) {
     // drive settings
     KeroItem spd = api->add_int(g_ctx, menu, "Drive speed",
                                 "AI driving speed",
-                                80, 20, 200, 10, "%d", on_drive_speed_change, nullptr);
+                                200, 20, 300, 10, "%d km/h", on_drive_speed_change, nullptr);
     api->item_set_saved(g_ctx, spd, 1);
 
     KeroItem rad = api->add_int(g_ctx, menu, "Arrival radius",
