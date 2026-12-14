@@ -941,10 +941,10 @@ static char                 g_bench_dir[512] = {};
 
 struct DriveMode { const char* name; int style; };
 static const DriveMode DRIVE_MODES[] = {
-    { "Fast",     786468  },   // SwerveAroundCars|SteerAroundObj|IgnoreRoads|ShortCuts
-    { "Rush",     786604  },   // + SteerAroundPeds|GoOffRoad|StopBeforeNothing
-    { "Reckless", 2883740 },   // + IgnorePathFinding (may cut through terrain)
-    { "Normal",   6       },   // baseline — SwerveAroundCars|StopBeforePeds
+    { "Rush",     1074528293 }, // fast, overtakes, runs red lights, avoids collisions
+    { "Normal",   786603     }, // civil, respects traffic, stops at lights
+    { "Reckless", 2883621    }, // aggressive, shortest path, off-road, wrong way
+    { "Straight", 16777216   }, // ignores road network, beelines to destination
 };
 static const int NUM_DRIVE_MODES = sizeof(DRIVE_MODES) / sizeof(DRIVE_MODES[0]);
 static int get_drive_style() { return DRIVE_MODES[g_drive_mode].style; }
