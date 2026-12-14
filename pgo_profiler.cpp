@@ -930,6 +930,7 @@ static void*                g_ctx       = nullptr;
 static int32_t              g_duration  = 60;
 static int32_t              g_settle    = 5;
 static int32_t              g_drive_speed = 200;
+static int32_t              g_drive_mode = 0;
 static int32_t              g_arrive_radius = 20;
 static bool                 g_running   = false;
 static bool                 g_stop_req  = false;
@@ -1442,9 +1443,9 @@ static void drive_bench_job(void*) {
         log_drive("player pos: %.2f, %.2f, %.2f", cur_pos.x, cur_pos.y, cur_pos.z);
         log_drive("dest: %.2f, %.2f, %.2f", sec.end_x, sec.end_y, ez);
 
-        int drive_style = 786468;
+        int drive_style = get_drive_style();
         float speed_ms = speed / 3.6f;
-        log_drive("speed=%.0fkm/h (%.1fm/s) style=%d", speed, speed_ms, drive_style);
+        log_drive("speed=%.0fkm/h (%.1fm/s) style=%d (%s)", speed, speed_ms, drive_style, DRIVE_MODES[g_drive_mode].name);
 
         set_driver_ability(ped, 1.0f);
         set_driver_aggressiveness(ped, 1.0f);
@@ -1559,6 +1560,24 @@ static void on_duration_change(void*, int32_t val)      { g_duration = val; }
 static void on_settle_change(void*, int32_t val)        { g_settle = val; }
 static void on_drive_speed_change(void*, int32_t val)   { g_drive_speed = val; }
 static void on_arrive_radius_change(void*, int32_t val) { g_arrive_radius = val; }
+
+struct DriveMode { const char* name; int style; };
+static const DriveMode DRIVE_MODES[] = {
+    { "Fast",     786468  },   // SwerveAroundCars|SteerAroundObj|IgnoreRoads|ShortCuts
+    { "Rush",     786604  },   // + SteerAroundPeds|GoOffRoad|StopBeforeNothing
+    { "Reckless", 2883740 },   // + IgnorePathFinding (may cut through terrain)
+    { "Normal",   6       },   // baseline — SwerveAroundCars|StopBeforePeds
+};
+static const int NUM_DRIVE_MODES = sizeof(DRIVE_MODES) / sizeof(DRIVE_MODES[0]);
+static KeroItem g_drive_mode_item = 0;
+
+static void on_drive_mode_change(void*, int32_t val) {
+    g_drive_mode = val;
+    if (KEROSENE_API_HAS(g_api, item_set_text) && g_drive_mode_item)
+        g_api->item_set_text(g_ctx, g_drive_mode_item, DRIVE_MODES[val].name);
+}
+
+static int get_drive_style() { return DRIVE_MODES[g_drive_mode].style; }
 static void on_tag_change(void*, const char* val) {
     strncpy(g_bench_tag, val, sizeof(g_bench_tag) - 1);
     g_bench_tag[sizeof(g_bench_tag) - 1] = '\0';
@@ -1801,6 +1820,13 @@ kerosene_addon_init(const KeroseneApiV1* api) {
                                 "AI driving speed",
                                 200, 20, 300, 10, "%d km/h", on_drive_speed_change, nullptr);
     api->item_set_saved(g_ctx, spd, 1);
+
+    g_drive_mode_item = api->add_int(g_ctx, menu, "Drive mode",
+                                "Fast / Rush / Reckless / Normal",
+                                0, 0, NUM_DRIVE_MODES - 1, 1, "%d", on_drive_mode_change, nullptr);
+    if (KEROSENE_API_HAS(api, item_set_text))
+        api->item_set_text(g_ctx, g_drive_mode_item, DRIVE_MODES[0].name);
+    api->item_set_saved(g_ctx, g_drive_mode_item, 1);
 
     KeroItem rad = api->add_int(g_ctx, menu, "Arrival radius",
                                 "Distance to consider arrived",
