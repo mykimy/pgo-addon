@@ -936,9 +936,15 @@ static bool                 g_stop_req  = false;
 static bool                 g_vh_ok     = false;
 static char                 g_bench_tag[128] = "default";
 static char                 g_data_dir[512] = {};
+static char                 g_bench_dir[512] = {};
+
+static void ensure_bench_dir() {
+    snprintf(g_bench_dir, sizeof(g_bench_dir), "%sbenchs\\", g_data_dir);
+    CreateDirectoryA(g_bench_dir, nullptr);
+}
 
 static void log_drive(const char* fmt, ...) {
-    std::string path = std::string(g_data_dir) + "drive_log.txt";
+    std::string path = std::string(g_bench_dir) + "drive_log.txt";
     FILE* f = fopen(path.c_str(), "a");
     if (!f) return;
     va_list ap;
@@ -1019,7 +1025,7 @@ static std::string make_csv_path(const char* prefix) {
     GetLocalTime(&st);
     char buf[512];
     snprintf(buf, sizeof(buf), "%s%s_%04d%02d%02d_%02d%02d%02d_%s.csv",
-             g_data_dir, prefix, st.wYear, st.wMonth, st.wDay,
+             g_bench_dir, prefix, st.wYear, st.wMonth, st.wDay,
              st.wHour, st.wMinute, st.wSecond, g_bench_tag);
     return std::string(buf);
 }
@@ -1679,6 +1685,7 @@ kerosene_addon_init(const KeroseneApiV1* api) {
     find_presentmon();
 
     api->get_data_dir(g_ctx, g_data_dir, sizeof(g_data_dir));
+    ensure_bench_dir();
     load_kerosene_locations();
     load_kerosene_vehicles();
     load_sections();
