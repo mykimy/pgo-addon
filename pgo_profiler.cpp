@@ -939,6 +939,16 @@ static char                 g_bench_tag[128] = "default";
 static char                 g_data_dir[512] = {};
 static char                 g_bench_dir[512] = {};
 
+struct DriveMode { const char* name; int style; };
+static const DriveMode DRIVE_MODES[] = {
+    { "Fast",     786468  },   // SwerveAroundCars|SteerAroundObj|IgnoreRoads|ShortCuts
+    { "Rush",     786604  },   // + SteerAroundPeds|GoOffRoad|StopBeforeNothing
+    { "Reckless", 2883740 },   // + IgnorePathFinding (may cut through terrain)
+    { "Normal",   6       },   // baseline — SwerveAroundCars|StopBeforePeds
+};
+static const int NUM_DRIVE_MODES = sizeof(DRIVE_MODES) / sizeof(DRIVE_MODES[0]);
+static int get_drive_style() { return DRIVE_MODES[g_drive_mode].style; }
+
 static void ensure_bench_dir() {
     snprintf(g_bench_dir, sizeof(g_bench_dir), "%sbenchs\\", g_data_dir);
     CreateDirectoryA(g_bench_dir, nullptr);
@@ -1561,14 +1571,6 @@ static void on_settle_change(void*, int32_t val)        { g_settle = val; }
 static void on_drive_speed_change(void*, int32_t val)   { g_drive_speed = val; }
 static void on_arrive_radius_change(void*, int32_t val) { g_arrive_radius = val; }
 
-struct DriveMode { const char* name; int style; };
-static const DriveMode DRIVE_MODES[] = {
-    { "Fast",     786468  },   // SwerveAroundCars|SteerAroundObj|IgnoreRoads|ShortCuts
-    { "Rush",     786604  },   // + SteerAroundPeds|GoOffRoad|StopBeforeNothing
-    { "Reckless", 2883740 },   // + IgnorePathFinding (may cut through terrain)
-    { "Normal",   6       },   // baseline — SwerveAroundCars|StopBeforePeds
-};
-static const int NUM_DRIVE_MODES = sizeof(DRIVE_MODES) / sizeof(DRIVE_MODES[0]);
 static KeroItem g_drive_mode_item = 0;
 
 static void on_drive_mode_change(void*, int32_t val) {
@@ -1577,7 +1579,6 @@ static void on_drive_mode_change(void*, int32_t val) {
         g_api->item_set_text(g_ctx, g_drive_mode_item, DRIVE_MODES[val].name);
 }
 
-static int get_drive_style() { return DRIVE_MODES[g_drive_mode].style; }
 static void on_tag_change(void*, const char* val) {
     strncpy(g_bench_tag, val, sizeof(g_bench_tag) - 1);
     g_bench_tag[sizeof(g_bench_tag) - 1] = '\0';
